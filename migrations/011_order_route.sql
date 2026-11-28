@@ -27,5 +27,5 @@ SELECT f.*,
     WHEN f.has_amazon                                                 THEN 'amazon_direct'
     WHEN f.order_date > now() - interval '2 days'                     THEN 'pending'
     ELSE 'flag_no_label_no_amazon'
-  END AS route
+  END AS fulfilment_route
 FROM f;
