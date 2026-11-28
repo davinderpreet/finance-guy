@@ -2,7 +2,8 @@
 // 1) sku_landed_cost (own-brand stock: TH11, G7...) -> own_stock_cost, actual.
 // 2) else the SKU's average Amazon unit cost (ex recoverable tax) from linked single-SKU orders,
 //    last 120 days if available, else all of 2026 -> own_stock_cost, is_estimate=true.
-// If an Amazon link is confirmed later, the stock cost is set to 0 (never deleted).
+// If an Amazon link is confirmed later, the stock cost is set to 0 (never deleted) -- except mixed orders,
+// where own-stock lines keep their landed cost and the Amazon order covers the other lines.
 // Fully refunded own-stock orders get a restock_credit (item comes back; Davinder 2026-11-28).
 import { db, setCursor, setError } from "../db.js";
 
@@ -28,15 +29,25 @@ export async function run(args: string[]) {
       FROM single GROUP BY sku`);
     const posted = await c.query(`
       WITH o AS (
-        SELECT p.order_id, p.order_date FROM finance.v_order_pnl p
-        WHERE EXISTS (SELECT 1 FROM finance.shipping_labels s WHERE s.bb_order_id = p.order_id AND NOT s.is_return)
-          AND NOT EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = p.order_id AND l.status = 'confirmed')),
-      lines AS (
-        SELECT o.order_id, o.order_date, i.sku, i.quantity,
+        SELECT p.order_id, p.order_date,
+               EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = p.order_id AND l.status = 'confirmed') linked
+        FROM finance.v_order_pnl p
+        WHERE EXISTS (SELECT 1 FROM finance.shipping_labels s WHERE s.bb_order_id = p.order_id AND NOT s.is_return)),
+      lines0 AS (
+        SELECT o.order_id, o.order_date, o.linked, i.sku, i.quantity,
           (SELECT lc.unit_cost FROM finance.sku_landed_cost lc WHERE lc.sku = i.sku AND lc.effective_from <= o.order_date::date
            ORDER BY lc.effective_from DESC LIMIT 1) landed,
           u.unit_cost avg_cost
-        FROM o JOIN finance.v_order_lines i USING (order_id) LEFT JOIN sku_unit u ON u.sku = i.sku)
+        FROM o JOIN finance.v_order_lines i USING (order_id) LEFT JOIN sku_unit u ON u.sku = i.sku),
+      -- Mixed order (Davinder 2026-11-28): own-stock lines (landed cost) ship from the warehouse alongside
+      -- Amazon-bought lines. The Amazon order pays for the non-stock lines only; stock lines keep landed cost.
+      mixed AS (
+        SELECT order_id FROM lines0 WHERE linked GROUP BY order_id
+        HAVING bool_or(landed IS NOT NULL) AND bool_or(landed IS NULL)),
+      lines AS (
+        SELECT * FROM lines0 WHERE NOT linked
+        UNION ALL
+        SELECT l.* FROM lines0 l JOIN mixed USING (order_id) WHERE l.landed IS NOT NULL)
       INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
       SELECT order_id, min(order_date), 'own_stock_cost', -round(sum(quantity * coalesce(landed, avg_cost)), 2),
              bool_or(landed IS NULL), 'stock', 'stock',
@@ -48,7 +59,10 @@ export async function run(args: string[]) {
     const superseded = await c.query(`
       UPDATE finance.cost_events e SET amount = 0, note = 'superseded: Amazon link confirmed'
       WHERE e.event_type = 'own_stock_cost' AND e.source = 'stock' AND e.amount <> 0
-        AND EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = e.order_id AND l.status = 'confirmed')`);
+        AND EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = e.order_id AND l.status = 'confirmed')
+        AND NOT (EXISTS (SELECT 1 FROM finance.v_order_lines i JOIN finance.sku_landed_cost lc ON lc.sku = i.sku WHERE i.order_id = e.order_id)
+             AND EXISTS (SELECT 1 FROM finance.v_order_lines i WHERE i.order_id = e.order_id
+                         AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost lc WHERE lc.sku = i.sku)))`);
     // Own-stock order fully refunded -> the item comes back to the warehouse: credit the product cost back.
     // Outbound label + packaging stay as a loss; the return label (if any) is its own return_label event.
     const restock = await c.query(`
