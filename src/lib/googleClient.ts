@@ -1,20 +1,13 @@
-// Google OAuth client credentials. Accepts plain values OR the downloaded client JSON
-// ({"web":{"client_id":...,"client_secret":...}}) pasted into either variable.
-function fromJson(raw: string | undefined): { id?: string; secret?: string } {
-  const s = (raw ?? "").trim();
-  if (!s.startsWith("{")) return {};
-  try {
-    const j = JSON.parse(s);
-    const c = j.web ?? j.installed ?? j;
-    return { id: c.client_id, secret: c.client_secret };
-  } catch { return {}; }
-}
+// Google OAuth client credentials. Accepts plain values, the downloaded client JSON, or a JSON
+// that got split/truncated across the two variables: client_id / client_secret are pulled out by pattern.
+const ID_RE = /\d{6,}-[a-z0-9]+\.apps\.googleusercontent\.com/;
+const SECRET_RE = /"client_secret"\s*:\s*"([^"]+)"/;
+
 export function googleClient() {
-  const a = fromJson(process.env.GMAIL_CLIENT_ID), b = fromJson(process.env.GMAIL_CLIENT_SECRET);
-  const plainId = (process.env.GMAIL_CLIENT_ID ?? "").trim();
-  const plainSecret = (process.env.GMAIL_CLIENT_SECRET ?? "").trim();
-  return {
-    id: a.id ?? b.id ?? (plainId.startsWith("{") ? "" : plainId),
-    secret: a.secret ?? b.secret ?? (plainSecret.startsWith("{") ? "" : plainSecret),
-  };
+  const rawId = (process.env.GMAIL_CLIENT_ID ?? "").trim();
+  const rawSecret = (process.env.GMAIL_CLIENT_SECRET ?? "").trim();
+  const all = `${rawId}\n${rawSecret}`;
+  const id = all.match(ID_RE)?.[0] ?? "";
+  const secret = all.match(SECRET_RE)?.[1] ?? (rawSecret && !rawSecret.includes("{") && !rawSecret.includes('"') ? rawSecret : "");
+  return { id, secret };
 }
