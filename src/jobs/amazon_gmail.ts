@@ -2,7 +2,7 @@
 // Writes ONLY to finance.*. Idempotent via finance.ingest_log.
 import { db, getCursor, setCursor, setError } from "../db.js";
 import { gmailConfigured, searchMessageIds, getMessage } from "../lib/gmail.js";
-import { parseOrderEmail, parseRefundEmail, classify } from "../lib/amazonEmail.js";
+import { parseOrderEmail, parseLegacyOrderEmail, parseRefundEmail, classify } from "../lib/amazonEmail.js";
 import { splitTax, splitRefund, type Rate } from "../lib/tax.js";
 
 const SOURCE = "gmail_amazon";
@@ -45,7 +45,24 @@ export async function run(args: string[]) {
         if (dry) { stats.other++; continue; }
 
         if (kind === "order") {
-          const parsed = parseOrderEmail(m.text);
+          let parsed: any[] = parseOrderEmail(m.text);
+          if (!parsed.length) {
+            // Older format (no item lines): one item = the subject's title, priced pre-tax from the total.
+            const lg = parseLegacyOrderEmail(m.text, m.subject);
+            if (lg) {
+              const r = lg.ship_to_province ? rates.get(lg.ship_to_province) ?? null : null;
+              const pct = r ? Number(r.recoverable_pct) + Number(r.nonrecoverable_pct) : 0.13;
+              const unit = Math.round((lg.total_charged! / (1 + pct)) * 100) / 100;
+              lg.items = [{ title: lg.title ?? "(title not in email)", quantity: 1, unit_price: unit }];
+              lg.item_subtotal = unit;
+              parsed = [lg];
+              if (lg.po) await pool.query(
+                `INSERT INTO finance.order_links (bb_order_id, amazon_order_id, method, confidence, status, cost_share)
+                 SELECT $1, $2, 'amazon_po', 1, 'confirmed', 1 FROM public.orders o WHERE o.order_id = $1
+                   AND NOT EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = $1 AND l.amazon_order_id = $2)`,
+                [lg.po, lg.amazon_order_id]);
+            }
+          }
           if (!parsed.length || parsed.some((p) => !p.items.length || p.total_charged == null)) throw new Error("order email did not parse");
           for (const p of parsed) {
             ref = p.amazon_order_id;

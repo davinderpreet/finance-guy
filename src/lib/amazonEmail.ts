@@ -66,6 +66,24 @@ export function parseOrderEmail(text: string, warehouseName = "LDAS"): ParsedOrd
   return out;
 }
 
+/** Older confirmation (Mar–Jun 2026): subject 'Your Amazon.ca order of "<title>..."'. No item lines:
+ *  Order #, PO# (= the Best Buy order id the team typed), ship-to block (name / City, Province), Order Total CDN$. */
+export interface LegacyOrder extends ParsedOrder { po: string | null; title: string | null }
+export function parseLegacyOrderEmail(text: string, subject: string, warehouseName = "LDAS"): LegacyOrder | null {
+  const t = text.replace(/\r/g, "");
+  const id = t.match(/Order\s*#\s*(\d{3}-\d{7}-\d{7})/)?.[1];
+  const total = t.match(/Order Total:\s*(?:CDN|CAD)?\$?\s*([\d.,]+)/i)?.[1];
+  if (!id || !total) return null;
+  const po = t.match(/PO#\s*(\S+)/)?.[1] ?? null;
+  const block = t.match(/will be sent to:\s*\n\s*([^\n]+)\n\s*([^\n,]+),\s*([^\n]+)\n/i);
+  const ship_to_name = block?.[1]?.trim() ?? null, ship_to_city = block?.[2]?.trim() ?? null;
+  const ship_to_province = provinceCode(block?.[3]);
+  const title = subject.match(/order of\s*["“](.+?)["”]?$/i)?.[1]?.replace(/\.\.\.$/, "").trim() ?? null;
+  return { amazon_order_id: id, po, title, ship_to_name, ship_to_city, ship_to_province,
+    ships_to_warehouse: !!ship_to_name && ship_to_name.toUpperCase().startsWith(warehouseName.toUpperCase()),
+    items: [], item_subtotal: 0, total_charged: money(total) };
+}
+
 export interface ParsedRefund { amazon_order_id: string; total_refund: number }
 /** "Refund issued for ..." / "Your refund for ..." from return@amazon.ca. Amounts include tax. */
 export function parseRefundEmail(text: string): ParsedRefund | null {
@@ -80,7 +98,7 @@ export function parseRefundEmail(text: string): ParsedRefund | null {
 export type EmailKind = "order" | "refund" | "return_request" | "shipped" | "payment_declined" | "other";
 export function classify(from: string, subject: string): EmailKind {
   const f = from.toLowerCase(), s = subject.toLowerCase();
-  if (f.includes("auto-confirm@amazon.ca") && s.startsWith("ordered")) return "order";
+  if (f.includes("auto-confirm@amazon.ca") && (s.startsWith("ordered") || s.startsWith("your amazon.ca order"))) return "order";
   if (f.includes("return@amazon.ca") && (s.includes("refund"))) return "refund";
   if (f.includes("payments-messages@amazon.ca") && s.startsWith("refund on order")) return "refund";
   if (s.startsWith("return requested")) return "return_request";

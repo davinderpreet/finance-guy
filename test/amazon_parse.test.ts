@@ -82,3 +82,12 @@ test("payments-messages refund email", async () => {
   const r = parseRefundEmail("Hello, We are writing to confirm that we have processed your refund in the amount of CDN$ 316.72 for your Order 702-4466523-2333823 from BROWN LEAVES LLC.");
   assert.deepEqual(r, { amazon_order_id: "702-4466523-2333823", total_refund: 316.72 });
 });
+
+test("legacy Amazon.ca order confirmation (spring 2026)", async () => {
+  const { parseLegacyOrderEmail, classify } = await import("../src/lib/amazonEmail.js");
+  assert.equal(classify("auto-confirm@amazon.ca", 'Your Amazon.ca order of "USB C Headphones Wired for..."'), "order");
+  const body = "Amazon.ca Order Confirmation\nOrder #702-3240588-2380256\nPO# 265928703-A\nwww.amazon.ca/ref=TE_tex_h\n\n     Your order will be sent to:\n               Pereira Brandon\n               Mississauga, Ontario\n               Canada\n\n    Order Total: CDN$ 12.29\n=====";
+  const o = parseLegacyOrderEmail(body, 'Your Amazon.ca order of "USB C Headphones Wired for..."')!;
+  assert.deepEqual([o.amazon_order_id, o.po, o.ship_to_name, o.ship_to_city, o.ship_to_province, o.total_charged, o.title, o.ships_to_warehouse],
+    ["702-3240588-2380256", "265928703-A", "Pereira Brandon", "Mississauga", "ON", 12.29, "USB C Headphones Wired for", false]);
+});
