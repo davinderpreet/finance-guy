@@ -22,6 +22,7 @@ const JOBS: Job[] = [
   { name: "matcher", everyMin: 60, load: () => import("./jobs/matcher.js") },
   { name: "uline_sync", everyMin: 1440, load: () => import("./jobs/uline_sync.js") },
   { name: "packaging_cost", everyMin: 60, load: () => import("./jobs/packaging_cost.js") },
+  { name: "stock_cost", everyMin: 60, load: () => import("./jobs/stock_cost.js") },
 ];
 
 const running = new Set<string>();
