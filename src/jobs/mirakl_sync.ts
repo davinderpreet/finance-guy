@@ -13,7 +13,7 @@ export interface Mapped {
   amazonIds: string[];
   refundEvents: LedgerEvent[];
   lineEvents: LedgerEvent[]; // only used when public.order_items is missing this order
-  lines: { order_line_id: string; sku: string | null; quantity: number; line_total: number; state: string | null }[];
+  lines: { order_line_id: string; sku: string | null; quantity: number; line_total: number; state: string | null; title: string | null }[];
 }
 
 /** Pure mapping of one Mirakl order -> what we store. Unit-tested. */
@@ -26,7 +26,7 @@ export function mapOrder(o: MiraklOrder): Mapped {
   };
   const refundEvents: LedgerEvent[] = [];
   const lineEvents: LedgerEvent[] = [];
-  const lines: { order_line_id: string; sku: string | null; quantity: number; line_total: number; state: string | null }[] = [];
+  const lines: Mapped["lines"] = [];
   const counted = !EXCLUDED.has(o.order_state);
   let shipping = 0;
 
@@ -35,7 +35,7 @@ export function mapOrder(o: MiraklOrder): Mapped {
     const itemRevenue = l.total_price != null ? Number(l.total_price) - ship : Number(l.price ?? 0);
     shipping += ship;
     lines.push({ order_line_id: String(l.order_line_id), sku: l.offer_sku ?? null, quantity: Number(l.quantity ?? 1),
-                 line_total: itemRevenue, state: l.order_line_state ?? null });
+                 line_total: itemRevenue, state: l.order_line_state ?? null, title: l.product_title ?? null });
     if (counted && l.order_line_state !== "CANCELED" && l.order_line_state !== "REFUSED") {
       lineEvents.push({ order_id: o.order_id, event_date: o.created_date, event_type: "revenue_item", amount: itemRevenue,
         source: "mirakl", source_ref: l.order_line_id, note: l.offer_sku ?? null });
@@ -100,9 +100,10 @@ async function store(orders: MiraklOrder[], dry: boolean) {
 
       stats.refundEvents += await upsertEvents(client, m.refundEvents);
       for (const ln of m.lines) await client.query(
-        `INSERT INTO finance.order_lines (order_id, order_line_id, sku, quantity, line_total, state) VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (order_line_id) DO UPDATE SET sku=EXCLUDED.sku, quantity=EXCLUDED.quantity, line_total=EXCLUDED.line_total, state=EXCLUDED.state`,
-        [o.order_id, ln.order_line_id, ln.sku, ln.quantity, ln.line_total, ln.state]);
+        `INSERT INTO finance.order_lines (order_id, order_line_id, sku, quantity, line_total, state, product_title) VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (order_line_id) DO UPDATE SET sku=EXCLUDED.sku, quantity=EXCLUDED.quantity, line_total=EXCLUDED.line_total,
+           state=EXCLUDED.state, product_title=COALESCE(EXCLUDED.product_title, finance.order_lines.product_title)`,
+        [o.order_id, ln.order_line_id, ln.sku, ln.quantity, ln.line_total, ln.state, ln.title]);
 
       if (missing.has(o.order_id) && m.lineEvents.length) {
         await upsertEvents(client, m.lineEvents);
@@ -161,6 +162,14 @@ export async function run(args: string[]) {
     return;
   }
 
+  const linesSince = args.find((a) => a.startsWith("--lines-since="))?.split("=")[1];
+  if (linesSince) {
+    // Re-read orders since a date to capture order lines (sku, qty, title) into finance.order_lines.
+    const ids = (await pool.query(`SELECT order_id FROM public.orders WHERE order_date >= $1 ORDER BY order_date DESC`, [linesSince])).rows.map((r) => r.order_id);
+    console.log(`lines-since ${linesSince}: ${ids.length} orders`);
+    for (let i = 0; i < ids.length; i += 500) console.log(await store(await getOrders(ids.slice(i, i + 500)), dry));
+    return;
+  }
   if (args.includes("--fill-gaps")) {
     // Re-pull orders that have no public.order_items rows (1,387 in 2026).
     const ids = (await pool.query(

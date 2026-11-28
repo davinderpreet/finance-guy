@@ -15,6 +15,7 @@ export interface MiraklRefund {
 export interface MiraklOrderLine {
   order_line_id: string;
   offer_sku?: string;
+  product_title?: string;
   quantity?: number;
   price?: number;
   total_price?: number;
