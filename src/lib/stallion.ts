@@ -41,41 +41,52 @@ export interface Label {
   shipment_id: string;
   tracking: string | null;
   created_at: string | null;
-  cost: number | null;          // label price charged (pre-tax if Stallion separates tax)
+  cost: number | null;          // pre-tax amount paid (total_paid - tax): postage + insurance/add-ons. HST/GST is recoverable.
   tax: number | null;
+  total_paid: number | null;
   is_return: boolean;
-  order_ref: string | null;     // store/order reference on the shipment, if any
+  order_ref: string | null;     // Best Buy order id Stallion stores on the shipment (e.g. 269185030-A)
   to_name: string | null;
   to_postal: string | null;
   status: string | null;
 }
 
+// Verified against real v5 data (Nov 2026):
+// shipment: { id, tracking_code, order_id, to_address{name,postal_code}, is_return, rate (postage only), tax, total_paid, status, created_at }
 export function mapShipment(s: any): Label {
-  const rate = s.rate ?? s.selected_rate ?? s.postage ?? {};
-  const to = s.to_address ?? s.recipient ?? s.to ?? {};
+  const to = s.to_address ?? {};
+  const total = num(s.total_paid), tax = num(s.tax);
   return {
-    shipment_id: String(first(s.id, s.shipment_id, s.uuid)),
-    tracking: first(s.tracking_code, s.tracking_number, s.tracking, s.label?.tracking_code) ?? null,
-    created_at: first(s.created_at, s.label_created_at, s.purchased_at, s.date) ?? null,
-    // Pre-tax label price (GST/HST on labels is recoverable); fall back to totals only if no pre-tax figure exists.
-    cost: num(first(rate.rate, s.rate_amount, s.postage_cost, s.cost, s.price, rate.total, s.total)),
-    tax: num(first(rate.tax, s.tax)),
-    is_return: !!first(s.is_return, s.return, s.type === "return" ? true : undefined, /return/i.test(String(s.shipment_type ?? s.type ?? "")) ? true : undefined),
-    order_ref: first(s.order_id, s.order_number, s.store_order_id, s.reference, s.ref, s.order?.order_number) ?? null,
-    to_name: first(to.name, to.full_name) ?? null,
-    to_postal: first(to.postal_code, to.zip, to.postal) ?? null,
-    status: first(s.status, s.state) ?? null,
+    shipment_id: String(first(s.id, s.shipment_id)),
+    tracking: first(s.tracking_code, s.tracking_number) ?? null,
+    created_at: first(s.created_at) ?? null,
+    cost: total != null ? Math.round((total - (tax ?? 0)) * 100) / 100 : num(typeof s.rate === "object" ? s.rate?.rate : s.rate),
+    tax, total_paid: total,
+    is_return: !!s.is_return,
+    order_ref: first(s.order_id, s.display_order_id) ?? null,
+    to_name: first(to.name) ?? null,
+    to_postal: first(to.postal_code) ?? null,
+    status: first(s.status) ?? null,
   };
 }
 
-export interface BillingTxn { id: string; shipment_id: string | null; amount: number | null; type: string; created_at: string | null; reason: string | null }
+// billing transaction: { id, description, action: add|subtract, total, subtotal, tax, gst/hst/pst/qst, category, type, shipment_id, adjustment, created_at }
+export interface BillingTxn {
+  id: string; shipment_id: string | null; type: string; category: string; action: string;
+  subtotal: number; tax: number; total: number; nonrecoverable_tax: number; created_at: string | null; reason: string | null;
+}
 export function mapTransaction(t: any): BillingTxn {
   return {
-    id: String(first(t.id, t.transaction_id, t.uuid)),
-    shipment_id: first(t.shipment_id, t.shipment?.id, t.reference_id) ?? null,
-    amount: num(first(t.amount, t.total, t.value)),
-    type: String(first(t.type, t.category, t.transaction_type, t.kind, "")).toLowerCase(),
-    created_at: first(t.created_at, t.date) ?? null,
-    reason: first(t.adjustment?.reason, t.reason, t.description, t.memo) ?? null,
+    id: String(t.id),
+    shipment_id: t.shipment_id != null ? String(t.shipment_id) : null,
+    type: String(t.type ?? "").toLowerCase(),
+    category: String(t.category ?? "").toLowerCase(),
+    action: String(t.action ?? "").toLowerCase(),
+    subtotal: num(t.subtotal) ?? num(t.total) ?? 0,
+    tax: num(t.tax) ?? 0,
+    total: num(t.total) ?? 0,
+    nonrecoverable_tax: (num(t.pst) ?? 0) + (num(t.qst) ?? 0),
+    created_at: t.created_at ?? null,
+    reason: first(t.adjustment?.reason, t.description) ?? null,
   };
 }

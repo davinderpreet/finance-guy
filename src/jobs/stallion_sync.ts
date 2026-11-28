@@ -1,11 +1,13 @@
-// Piece 4 — Stallion labels -> finance.shipping_labels and `label` / `label_adjustment` / `return_label` ledger events.
-// Match: label tracking == Best Buy order tracking (bb_order_refs, from Mirakl) -> fallback recipient name + postal code.
-// Run `stallion_sync --probe` first: prints one raw shipment and one billing transaction so field mapping can be verified.
+// Piece 4 — Stallion labels -> finance.shipping_labels + ledger events (label / return_label / label_adjustment).
+// Truth: billing transactions (what was actually charged). Order link: shipment.order_id (Stallion stores the BB order id),
+// fallback tracking number (bb_order_refs) then recipient name + postal code.
+// Cost = pre-tax subtotal + non-recoverable PST/QST (GST/HST on labels is recoverable).
 import { db, getCursor, setCursor, setError } from "../db.js";
 import { upsertEvents, type LedgerEvent } from "../lib/ledger.js";
 import { stallionConfigured, stallionGet, stallionList, mapShipment, mapTransaction } from "../lib/stallion.js";
 
 const SOURCE = "stallion";
+const ts = (s: string | null) => (s ? new Date(s).getTime() : 0);
 
 export async function run(args: string[]) {
   if (!stallionConfigured()) { console.log("stallion_sync: STALLION_API_TOKEN not set — skipping"); return; }
@@ -14,95 +16,92 @@ export async function run(args: string[]) {
     for (const [path, mapper] of [["/shipments", mapShipment], ["/billing/transactions", mapTransaction]] as const) {
       try {
         const r = await stallionGet(path, { page: 1, per_page: 3 });
-        const rows: any[] = Array.isArray(r) ? r : r.data ?? [];
-        console.log(`STALLION_PROBE ${path} keys=${JSON.stringify(Object.keys(r ?? {}))} meta=${JSON.stringify(r?.meta ?? null)} rows=${rows.length}`);
-        rows.slice(0, 2).forEach((row, i) => {
-          console.log(`STALLION_PROBE ${path}[${i}] RAW ${JSON.stringify(row).slice(0, 3500)}`);
-          console.log(`STALLION_PROBE ${path}[${i}] MAPPED ${JSON.stringify((mapper as any)(row))}`);
-        });
+        const rows: any[] = r.data ?? [];
+        console.log(`STALLION_PROBE ${path} meta=${JSON.stringify(r?.meta ?? null)} rows=${rows.length}`);
+        rows.slice(0, 2).forEach((row, i) => console.log(`STALLION_PROBE ${path}[${i}] MAPPED ${JSON.stringify((mapper as any)(row))}`));
       } catch (e: any) { console.log(`STALLION_PROBE ${path} ERROR ${e?.message ?? e}`); }
     }
     return;
   }
-
   if (process.env.STALLION_SYNC !== "1" && !args.includes("--force")) {
-    console.log("stallion_sync: waiting for field check (set STALLION_SYNC=1 after the probe is verified)");
-    return;
+    console.log("stallion_sync: disabled (set STALLION_SYNC=1)"); return;
   }
 
   const pool = db();
-  const backfill = args.includes("--backfill");
-  const cursor = backfill ? null : await getCursor(SOURCE);
-  const since = cursor ?? process.env.BACKFILL_FROM ?? "2026-01-01";
-  const stats = { shipments: 0, matchedTracking: 0, matchedName: 0, unmatched: 0, events: 0, adjustments: 0 };
-  let newest = since;
+  const cursor = args.includes("--backfill") ? null : await getCursor(SOURCE);
+  // Re-read 3 days each run: adjustments/refunds land after the label. Writes are idempotent.
+  const since = cursor ? ts(cursor) - 3 * 864e5 : ts(process.env.BACKFILL_FROM ?? "2026-01-01");
+  const stats = { labels: 0, linkedByOrderId: 0, linkedByTracking: 0, linkedByName: 0, unlinked: 0,
+                  payments: 0, adjustments: 0, refunds: 0, topups: 0, events: 0 };
+  let newest = cursor ?? new Date(since).toISOString();
   try {
-    // 1) Labels
-    const labels = [];
+    // 1) Shipments: who the label was for.
     for await (const raw of stallionList("/shipments")) {
       const l = mapShipment(raw);
-      if (l.created_at && l.created_at < since) break;          // list is newest-first
-      if (/void|cancel/i.test(l.status ?? "")) continue;
-      labels.push({ l, raw });
-      if (l.created_at && l.created_at > newest) newest = l.created_at;
-    }
-    stats.shipments = labels.length;
-
-    for (const { l, raw } of labels) {
-      // Match to Best Buy order
+      if (ts(l.created_at) < since) break;                                   // newest-first
+      if (ts(l.created_at) > ts(newest)) newest = new Date(ts(l.created_at)).toISOString();
+      stats.labels++;
       let order: string | null = null;
-      if (l.tracking) {
-        order = (await pool.query("SELECT order_id FROM finance.bb_order_refs WHERE upper(tracking_number) = upper($1) LIMIT 1", [l.tracking])).rows[0]?.order_id ?? null;
-        if (order) stats.matchedTracking++;
+      if (l.order_ref) {
+        order = (await pool.query("SELECT order_id FROM public.orders WHERE order_id = $1", [l.order_ref])).rows[0]?.order_id ?? null;
+        if (order) stats.linkedByOrderId++;
       }
-      if (!order && l.order_ref) {
-        order = (await pool.query("SELECT order_id FROM public.orders WHERE order_id = $1 OR order_id = $1 || '-A' LIMIT 1", [l.order_ref])).rows[0]?.order_id ?? null;
-        if (order) stats.matchedTracking++;
+      if (!order && l.tracking) {
+        order = (await pool.query("SELECT order_id FROM finance.bb_order_refs WHERE upper(tracking_number)=upper($1) LIMIT 1", [l.tracking])).rows[0]?.order_id ?? null;
+        if (order) stats.linkedByTracking++;
       }
-      if (!order && l.to_name && l.to_postal && l.created_at) {
+      if (!order && l.to_name && l.to_postal) {
         const r = await pool.query(
           `SELECT order_id FROM public.orders
-           WHERE replace(upper(shipping_postal_code),' ','') = replace(upper($1),' ','')
-             AND lower(customer_name) = lower($2)
-             AND order_date BETWEEN $3::timestamptz - interval '30 days' AND $3::timestamptz + interval '1 day'
+           WHERE left(replace(upper(shipping_postal_code),' ',''),3) = left(replace(upper($1),' ',''),3)
+             AND (lower(customer_name) = lower($2) OR lower(customer_last_name || ' ' || customer_first_name) = lower($2))
+             AND order_date BETWEEN $3::timestamptz - interval '45 days' AND $3::timestamptz + interval '1 day'
            ORDER BY order_date DESC LIMIT 2`, [l.to_postal, l.to_name, l.created_at]);
-        if (r.rowCount === 1) { order = r.rows[0].order_id; stats.matchedName++; }
+        if (r.rowCount === 1) { order = r.rows[0].order_id; stats.linkedByName++; }
       }
-      if (!order) stats.unmatched++;
-
+      if (!order) stats.unlinked++;
       await pool.query(
         `INSERT INTO finance.shipping_labels (stallion_shipment_id, tracking_number, bb_order_id, is_return, label_cost, total_cost, created_at, raw)
          VALUES ($1,$2,$3,$4,$5,$5,$6,$7)
          ON CONFLICT (stallion_shipment_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number,
-           bb_order_id=COALESCE(finance.shipping_labels.bb_order_id, EXCLUDED.bb_order_id), is_return=EXCLUDED.is_return,
-           label_cost=EXCLUDED.label_cost, created_at=EXCLUDED.created_at, raw=EXCLUDED.raw,
-           total_cost=EXCLUDED.label_cost + finance.shipping_labels.adjustments`,
-        [l.shipment_id, l.tracking, order, l.is_return, l.cost, l.created_at, JSON.stringify(raw)]);
+           bb_order_id=COALESCE(EXCLUDED.bb_order_id, finance.shipping_labels.bb_order_id), is_return=EXCLUDED.is_return,
+           label_cost=COALESCE(finance.shipping_labels.label_cost, EXCLUDED.label_cost), created_at=EXCLUDED.created_at`,
+        [l.shipment_id, l.tracking, order, l.is_return, l.cost, l.created_at,
+         JSON.stringify({ status: l.status, order_ref: l.order_ref, to_postal: l.to_postal, total_paid: l.total_paid, tax: l.tax })]);
     }
 
-    // 2) Carrier adjustments from billing transactions (matched by shipment_id)
+    // 2) Billing transactions: actual charges, adjustments, refunds, top-ups.
     for await (const raw of stallionList("/billing/transactions")) {
       const t = mapTransaction(raw);
-      if (t.created_at && t.created_at < since) break;
-      if (!t.shipment_id || !/adjust/.test(t.type + " " + (t.reason ?? "").toLowerCase())) continue;
-      await pool.query(
-        `INSERT INTO finance.cash_movements (move_date, direction, category, amount, source_ref)
-         VALUES ($1, $2, 'stallion_adjustment', $3, $4) ON CONFLICT (category, source_ref) DO NOTHING`,
-        [t.created_at ?? new Date().toISOString(), (t.amount ?? 0) < 0 ? "in" : "out", Math.abs(t.amount ?? 0), t.id]);
-      const ord = (await pool.query("SELECT bb_order_id FROM finance.shipping_labels WHERE stallion_shipment_id=$1", [t.shipment_id])).rows[0]?.bb_order_id;
-      if (ord) {
-        stats.adjustments++;
-        stats.events += await upsertEvents(pool, [{ order_id: ord, event_date: t.created_at ?? new Date(), event_type: "label_adjustment",
-          amount: -(t.amount ?? 0), source: "stallion", source_ref: t.id, note: t.reason }]);
+      if (ts(t.created_at) < since) break;
+      const when = t.created_at ?? new Date().toISOString();
+      if (t.type === "credits_added" || (t.category === "payment" && !t.shipment_id)) {
+        stats.topups++;
+        await pool.query(`INSERT INTO finance.cash_movements (move_date, direction, category, amount, source_ref)
+                          VALUES ($1,'out','stallion_topup',$2,$3) ON CONFLICT (category, source_ref) DO NOTHING`, [when, t.total, t.id]);
+        continue;
       }
+      if (!t.shipment_id) continue;
+      const cost = Math.round((t.subtotal + t.nonrecoverable_tax) * 100) / 100;     // pre-tax + PST/QST
+      if (t.type === "shipment_payment") {
+        stats.payments++;
+        await pool.query(`UPDATE finance.shipping_labels SET label_cost=$2, total_cost=$2 + adjustments WHERE stallion_shipment_id=$1`, [t.shipment_id, cost]);
+        continue;
+      }
+      // Anything else tied to a shipment: carrier adjustment (subtract = extra charge) or refund/void (add = money back).
+      const signed = t.action === "add" ? cost : -cost;                              // ledger sign: + in, - out
+      if (t.action === "add") stats.refunds++; else stats.adjustments++;
+      const ord = (await pool.query("SELECT bb_order_id FROM finance.shipping_labels WHERE stallion_shipment_id=$1", [t.shipment_id])).rows[0]?.bb_order_id;
+      if (ord) stats.events += await upsertEvents(pool, [{ order_id: ord, event_date: when, event_type: "label_adjustment",
+        amount: signed, source: "stallion", source_ref: t.id, note: `${t.type}: ${t.reason ?? ""}`.slice(0, 200) }]);
     }
 
-    // 3) Ledger: one label event per matched label
+    // 3) One ledger event per linked label (cost from billing when available).
     const ev: LedgerEvent[] = (await pool.query(
       `SELECT stallion_shipment_id, bb_order_id, is_return, label_cost, created_at FROM finance.shipping_labels
        WHERE bb_order_id IS NOT NULL AND label_cost IS NOT NULL`)).rows.map((r) => ({
         order_id: r.bb_order_id, event_date: r.created_at ?? new Date(), event_type: r.is_return ? "return_label" : "label",
-        amount: -Number(r.label_cost), source: "stallion", source_ref: r.stallion_shipment_id, note: null,
+        amount: -Number(r.label_cost), source: "stallion", source_ref: String(r.stallion_shipment_id), note: null,
       }));
     stats.events += await upsertEvents(pool, ev);
 

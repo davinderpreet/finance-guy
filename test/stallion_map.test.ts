@@ -1,12 +1,17 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mapShipment, mapTransaction } from "../src/lib/stallion.js";
-test("maps a v5-style shipment", () => {
-  const l = mapShipment({ id: 991, tracking_code: "SE2611273ZP3", created_at: "2026-11-27T15:00:00Z",
-    rate: { rate: 9.85, tax: 1.28, total: 11.13 }, to_address: { name: "Aly Denis", postal_code: "S7K 1A1" }, status: "shipped" });
-  assert.deepEqual([l.shipment_id, l.tracking, l.cost, l.tax, l.to_postal, l.is_return], ["991", "SE2611273ZP3", 9.85, 1.28, "S7K 1A1", false]);
+// Real v5 samples (Nov 27 2026), trimmed.
+test("shipment: order id, tracking, pre-tax cost incl. insurance", () => {
+  const l = mapShipment({ id: 54688263, tracking_code: "SE26112826VH", order_id: "269185030-A", is_return: false,
+    to_address: { name: "Dovzhuk Anna", postal_code: "K2E 7P5" }, rate: 5.42, tax: 0.78, total_paid: 6.79,
+    status: "ready", created_at: "2026-11-27T21:06:47-05:00" });
+  assert.deepEqual([l.shipment_id, l.tracking, l.order_ref, l.cost, l.tax], ["54688263", "SE26112826VH", "269185030-A", 6.01, 0.78]);
 });
-test("maps a billing transaction adjustment", () => {
-  const t = mapTransaction({ id: "t1", shipment_id: 991, amount: 3.4, type: "Adjustment", created_at: "2026-11-28T00:00:00Z", adjustment: { reason: "Weight" } });
-  assert.deepEqual([t.id, t.shipment_id, t.amount, t.type, t.reason], ["t1", 991, 3.4, "adjustment", "Weight"]);
+test("billing: shipment payment and top-up", () => {
+  const p = mapTransaction({ id: 53895084, action: "subtract", total: 6.79, subtotal: 6.01, hst: 0.78, pst: 0, qst: 0, tax: 0.78,
+    category: "Charge", type: "shipment_payment", shipment_id: 54688263, created_at: "2026-11-27T21:06:50-05:00" });
+  assert.deepEqual([p.type, p.shipment_id, p.subtotal, p.nonrecoverable_tax, p.action], ["shipment_payment", "54688263", 6.01, 0, "subtract"]);
+  const c = mapTransaction({ id: 53895005, action: "add", total: 50, subtotal: 50, category: "Payment", type: "credits_added", shipment_id: null });
+  assert.deepEqual([c.type, c.shipment_id, c.total], ["credits_added", null, 50]);
 });
