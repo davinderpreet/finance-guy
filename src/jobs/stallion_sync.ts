@@ -41,14 +41,16 @@ export async function run(args: string[]) {
       if (ts(l.created_at) < since) break;                                   // newest-first
       if (ts(l.created_at) > ts(newest)) newest = new Date(ts(l.created_at)).toISOString();
       stats.labels++;
+      // Link priority: tracking typed on the BB order (BB side is truth) > Stallion order id > recipient name + postal. Davinder's team sometimes types the wrong order id in Stallion.
       let order: string | null = null;
-      if (l.order_ref) {
-        order = (await pool.query("SELECT order_id FROM public.orders WHERE order_id = $1", [l.order_ref])).rows[0]?.order_id ?? null;
-        if (order) stats.linkedByOrderId++;
-      }
-      if (!order && l.tracking) {
+      if (l.tracking) {
         order = (await pool.query("SELECT order_id FROM finance.bb_order_refs WHERE upper(tracking_number)=upper($1) LIMIT 1", [l.tracking])).rows[0]?.order_id ?? null;
         if (order) stats.linkedByTracking++;
+      }
+      if (!order && l.order_ref) {
+        // (no postal check: return/warehouse labels legitimately go to a different address)
+        order = (await pool.query(`SELECT order_id FROM public.orders WHERE order_id = $1`, [l.order_ref])).rows[0]?.order_id ?? null;
+        if (order) stats.linkedByOrderId++;
       }
       if (!order && l.to_name && l.to_postal) {
         const r = await pool.query(
@@ -64,7 +66,7 @@ export async function run(args: string[]) {
         `INSERT INTO finance.shipping_labels (stallion_shipment_id, tracking_number, bb_order_id, is_return, label_cost, total_cost, created_at, raw)
          VALUES ($1,$2,$3,$4,$5,$5,$6,$7)
          ON CONFLICT (stallion_shipment_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number,
-           bb_order_id=COALESCE(EXCLUDED.bb_order_id, finance.shipping_labels.bb_order_id), is_return=EXCLUDED.is_return,
+           bb_order_id=EXCLUDED.bb_order_id, is_return=EXCLUDED.is_return,
            label_cost=COALESCE(finance.shipping_labels.label_cost, EXCLUDED.label_cost), created_at=EXCLUDED.created_at`,
         [l.shipment_id, l.tracking, order, l.is_return, l.cost, l.created_at,
          JSON.stringify({ status: l.status, order_ref: l.order_ref, to_postal: l.to_postal, total_paid: l.total_paid, tax: l.tax })]);
@@ -96,6 +98,12 @@ export async function run(args: string[]) {
         amount: signed, source: "stallion", source_ref: t.id, note: `${t.type}: ${t.reason ?? ""}`.slice(0, 200) }]);
     }
 
+    // 3a) A label re-linked to another order: zero the old order's label event (never delete).
+    await pool.query(`
+      UPDATE finance.cost_events e SET amount = 0, note = 'label moved to ' || coalesce(s.bb_order_id, 'no order')
+      FROM finance.shipping_labels s
+      WHERE e.source = 'stallion' AND e.event_type IN ('label','return_label') AND e.source_ref = s.stallion_shipment_id
+        AND e.order_id IS DISTINCT FROM s.bb_order_id AND e.amount <> 0`);
     // 3) One ledger event per linked label (cost from billing when available).
     const ev: LedgerEvent[] = (await pool.query(
       `SELECT stallion_shipment_id, bb_order_id, is_return, label_cost, created_at FROM finance.shipping_labels
