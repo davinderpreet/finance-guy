@@ -29,7 +29,7 @@ export async function run(args: string[]) {
         stats.lines++;
         await pool.query(
           `INSERT INTO finance.packaging_materials (uline_item_no, description, uom, qty_per_uom)
-           VALUES ($1,$2,$3, CASE WHEN $3='EA' THEN 1 END)
+           VALUES ($1,$2,$3::text, CASE WHEN $3::text='EA' THEN 1 END)
            ON CONFLICT (uline_item_no) DO UPDATE SET description=EXCLUDED.description, uom=EXCLUDED.uom,
              qty_per_uom=COALESCE(finance.packaging_materials.qty_per_uom, EXCLUDED.qty_per_uom)`,
           [l.item_no, l.description, l.uom]);
