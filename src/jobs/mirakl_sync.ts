@@ -118,6 +118,27 @@ export async function run(args: string[]) {
   const dry = args.includes("--dry");
   const pool = db();
 
+  const probeIds = args.find((a) => a.startsWith("--probe="))?.slice(8);
+  if (probeIds) {
+    // Deep-scan specific orders for anything that looks like an Amazon order # and print where it lives.
+    const orders = await getOrders(probeIds.split(","));
+    for (const o of orders) {
+      const hits: string[] = [];
+      const walk = (v: unknown, path: string) => {
+        if (typeof v === "string" && /\d{3}-\d{7}-\d{7}/.test(v)) hits.push(`${path} = ${v}`);
+        else if (Array.isArray(v)) v.forEach((x, i) => walk(x, `${path}[${i}]`));
+        else if (v && typeof v === "object") for (const [k, x] of Object.entries(v)) walk(x, path ? `${path}.${k}` : k);
+      };
+      walk(o, "");
+      console.log(`PROBE ${o.order_id} state=${o.order_state} refs=${JSON.stringify(o.references)} ` +
+        `order_additional_fields=${JSON.stringify((o as any).order_additional_fields)} ` +
+        `line_additional_fields=${JSON.stringify(o.order_lines?.map((l: any) => l.order_line_additional_fields))} ` +
+        `tracking=${o.shipping_tracking} carrier=${o.shipping_company}`);
+      console.log(`PROBE ${o.order_id} AMAZON_HITS ${hits.length ? hits.join(" | ") : "NONE"}`);
+    }
+    return;
+  }
+
   if (args.includes("--probe")) {
     // Show raw JSON for the 3 most recent orders that have a seller reference, to confirm field paths.
     const since = new Date(Date.now() - 3 * 864e5).toISOString();
