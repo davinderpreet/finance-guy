@@ -44,7 +44,7 @@ export function miraklConfig() {
   return { base: base.replace(/\/+$/, "").replace(/\/api$/, ""), key };
 }
 
-async function miraklGet(path: string, params: Record<string, string | number>): Promise<any> {
+export async function miraklGet(path: string, params: Record<string, string | number>): Promise<any> {
   const { base, key } = miraklConfig();
   const qs = new URLSearchParams(Object.entries(params).map(([k, v]) => [k, String(v)]));
   for (let attempt = 1; ; attempt++) {

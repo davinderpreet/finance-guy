@@ -9,6 +9,7 @@ const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void
   uline_sync: () => import("./jobs/uline_sync.js"),
   packaging_cost: () => import("./jobs/packaging_cost.js"),
   stock_cost: () => import("./jobs/stock_cost.js"),
+  bb_transactions: () => import("./jobs/bb_transactions.js"),
 };
 
 const [job, ...args] = process.argv.slice(2);
