@@ -6,7 +6,7 @@ import { parseOrderEmail, parseRefundEmail, classify } from "../lib/amazonEmail.
 import { splitTax, splitRefund, type Rate } from "../lib/tax.js";
 
 const SOURCE = "gmail_amazon";
-const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR shipment-tracking@amazon.ca)";
+const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR payments-messages@amazon.ca OR shipment-tracking@amazon.ca)";
 
 export async function run(args: string[]) {
   if (!(await gmailConfigured())) { console.log("amazon_gmail: Gmail not connected yet (open the worker URL → Connect Gmail) — skipping"); return; }

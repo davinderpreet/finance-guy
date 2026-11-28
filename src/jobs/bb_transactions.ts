@@ -65,6 +65,7 @@ export async function run(args: string[]) {
           [t.id, t.type, t.amount, t.currency, t.order_id, t.order_line_id, t.date_created, t.transaction_date, t.payment_state, t.billing_cycle, JSON.stringify(raw)]);
       }
       token = r.next_page_token ?? undefined;
+      await setCursor(SOURCE, newest);   // resume point if the worker restarts mid-backfill
       if (token) await new Promise((res) => setTimeout(res, 3_500));   // stay under 20 calls/min
     } while (token);
     // Commission true-up: Mirakl order lines give commission INCL. HST; P&L is pre-tax (HST is an ITC).

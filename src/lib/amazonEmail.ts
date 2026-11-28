@@ -70,7 +70,9 @@ export interface ParsedRefund { amazon_order_id: string; total_refund: number }
 /** "Refund issued for ..." / "Your refund for ..." from return@amazon.ca. Amounts include tax. */
 export function parseRefundEmail(text: string): ParsedRefund | null {
   const id = text.match(/Order\s*#\s*(\d{3}-\d{7}-\d{7})/)?.[1] ?? text.match(ORDER_ID)?.[0];
-  const amt = text.match(/Total refund\*?\s*\$?\s*([\d.,]+)/i) ?? text.match(/Refund (?:sub)?total\*?\s*\$?\s*([\d.,]+)/i);
+  const amt = text.match(/Total refund\*?\s*\$?\s*([\d.,]+)/i) ?? text.match(/Refund (?:sub)?total\*?\s*\$?\s*([\d.,]+)/i)
+    // payments-messages@amazon.ca: "processed your refund in the amount of CDN$ 316.72 for your Order 702-..."
+    ?? text.match(/refund in the amount of\s*(?:CDN|CAD)?\s*\$\s*([\d.,]+)/i);
   if (!id || !amt) return null;
   return { amazon_order_id: id, total_refund: money(amt[1]!) };
 }
@@ -80,6 +82,7 @@ export function classify(from: string, subject: string): EmailKind {
   const f = from.toLowerCase(), s = subject.toLowerCase();
   if (f.includes("auto-confirm@amazon.ca") && s.startsWith("ordered")) return "order";
   if (f.includes("return@amazon.ca") && (s.includes("refund"))) return "refund";
+  if (f.includes("payments-messages@amazon.ca") && s.startsWith("refund on order")) return "refund";
   if (s.startsWith("return requested")) return "return_request";
   if (f.includes("shipment-tracking@amazon.ca") && s.startsWith("shipped")) return "shipped";
   if (f.includes("payments-update@amazon.ca")) return "payment_declined";

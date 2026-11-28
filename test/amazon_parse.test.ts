@@ -75,3 +75,10 @@ test("classify senders", () => {
   assert.equal(classify("order-update@amazon.ca", "Return requested for order 702-5209911-4322666"), "return_request");
   assert.equal(classify("payments-update@amazon.ca", "Payment declined: ..."), "payment_declined");
 });
+
+test("payments-messages refund email", async () => {
+  const { parseRefundEmail, classify } = await import("../src/lib/amazonEmail.js");
+  assert.equal(classify("Amazon.ca <payments-messages@amazon.ca>", "Refund on order 702-4466523-2333823"), "refund");
+  const r = parseRefundEmail("Hello, We are writing to confirm that we have processed your refund in the amount of CDN$ 316.72 for your Order 702-4466523-2333823 from BROWN LEAVES LLC.");
+  assert.deepEqual(r, { amazon_order_id: "702-4466523-2333823", total_refund: 316.72 });
+});
