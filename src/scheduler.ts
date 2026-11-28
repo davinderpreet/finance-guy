@@ -1,6 +1,9 @@
 // Always-on worker: runs every job on its own interval, forever. Railway start command: `npm start`.
 // One-off runs still work: `node dist/src/run.js mirakl_sync --probe` (Railway shell or a temporary start command).
 import { closeDb, db } from "./db.js";
+import { startWeb } from "./web.js";
+
+startWeb();
 
 console.log(`Finance Guy starting ${new Date().toISOString()} node ${process.version} pause=${process.env.PAUSE_JOBS ?? ""} boot="${process.env.RUN_ON_BOOT ?? ""}"`);
 try {

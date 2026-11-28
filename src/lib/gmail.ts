@@ -1,8 +1,17 @@
 // Minimal Gmail API client (read-only). OAuth refresh-token flow; no SDK needed.
+import { db } from "../db.js";
+
 let token: { value: string; exp: number } | null = null;
 
-export function gmailConfigured() {
-  return !!(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && process.env.GMAIL_REFRESH_TOKEN);
+/** Refresh token: env var wins; otherwise the one saved by the "Connect Gmail" page. */
+async function refreshToken(): Promise<string | null> {
+  if (process.env.GMAIL_REFRESH_TOKEN) return process.env.GMAIL_REFRESH_TOKEN;
+  const r = await db().query("SELECT value FROM finance.app_secrets WHERE key='gmail_refresh_token'");
+  return r.rows[0]?.value ?? null;
+}
+
+export async function gmailConfigured() {
+  return !!(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && (await refreshToken()));
 }
 
 async function accessToken(): Promise<string> {
@@ -12,7 +21,7 @@ async function accessToken(): Promise<string> {
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
       client_id: process.env.GMAIL_CLIENT_ID!, client_secret: process.env.GMAIL_CLIENT_SECRET!,
-      refresh_token: process.env.GMAIL_REFRESH_TOKEN!, grant_type: "refresh_token",
+      refresh_token: (await refreshToken())!, grant_type: "refresh_token",
     }),
     signal: AbortSignal.timeout(30_000),
   });

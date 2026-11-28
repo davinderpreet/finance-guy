@@ -9,7 +9,7 @@ const SOURCE = "gmail_amazon";
 const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR shipment-tracking@amazon.ca)";
 
 export async function run(args: string[]) {
-  if (!gmailConfigured()) { console.log("amazon_gmail: GMAIL_* env not set — skipping"); return; }
+  if (!(await gmailConfigured())) { console.log("amazon_gmail: Gmail not connected yet (open the worker URL → Connect Gmail) — skipping"); return; }
   const dry = args.includes("--dry");
   const pool = db();
   const rates = new Map<string, Rate>(
