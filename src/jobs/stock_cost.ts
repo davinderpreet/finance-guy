@@ -3,6 +3,7 @@
 // 2) else the SKU's average Amazon unit cost (ex recoverable tax) from linked single-SKU orders,
 //    last 120 days if available, else all of 2026 -> own_stock_cost, is_estimate=true.
 // If an Amazon link is confirmed later, the stock cost is set to 0 (never deleted).
+// Fully refunded own-stock orders get a restock_credit (item comes back; Davinder 2026-11-28).
 import { db, setCursor, setError } from "../db.js";
 
 export async function run(args: string[]) {
@@ -48,6 +49,20 @@ export async function run(args: string[]) {
       UPDATE finance.cost_events e SET amount = 0, note = 'superseded: Amazon link confirmed'
       WHERE e.event_type = 'own_stock_cost' AND e.source = 'stock' AND e.amount <> 0
         AND EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = e.order_id AND l.status = 'confirmed')`);
+    // Own-stock order fully refunded -> the item comes back to the warehouse: credit the product cost back.
+    // Outbound label + packaging stay as a loss; the return label (if any) is its own return_label event.
+    const restock = await c.query(`
+      WITH r AS (
+        SELECT e.order_id, sum(e.amount) cost,
+               (SELECT sum(x.amount) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'customer_refund') refunded,
+               (SELECT sum(x.amount) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'revenue_item') revenue,
+               (SELECT max(x.event_date) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'customer_refund') refund_date
+        FROM finance.cost_events e WHERE e.event_type = 'own_stock_cost' GROUP BY e.order_id)
+      INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
+      SELECT order_id, refund_date, 'restock_credit', -cost, false, 'stock', 'restock', 'own stock returned to warehouse'
+      FROM r WHERE cost < 0 AND revenue > 0 AND -coalesce(refunded, 0) >= 0.95 * revenue
+      ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE SET amount = EXCLUDED.amount
+      WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount`);
     const noCost = (await c.query(`
       SELECT i.sku, count(DISTINCT i.order_id) orders FROM finance.v_order_lines i
       JOIN finance.shipping_labels s ON s.bb_order_id = i.order_id AND NOT s.is_return
@@ -56,7 +71,7 @@ export async function run(args: string[]) {
         AND NOT EXISTS (SELECT 1 FROM sku_unit u WHERE u.sku = i.sku)
         AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost lc WHERE lc.sku = i.sku)
       GROUP BY 1 ORDER BY 2 DESC LIMIT 20`)).rows;
-    console.log("stock_cost", { posted: posted.rowCount, superseded: superseded.rowCount, skusNeedingCost: noCost });
+    console.log("stock_cost", { posted: posted.rowCount, superseded: superseded.rowCount, restockCredits: restock.rowCount, skusNeedingCost: noCost });
     if (dry) await c.query("ROLLBACK"); else { await c.query("COMMIT"); await setCursor("stock_cost", new Date().toISOString()); }
   } catch (e: any) { await c.query("ROLLBACK"); await setError("stock_cost", String(e?.message ?? e)); throw e; }
   finally { c.release(); }

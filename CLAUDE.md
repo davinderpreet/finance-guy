@@ -34,6 +34,8 @@ parsing PDFs/odd emails, Gmail API, Mirakl API, Stallion API v5.
 - Backfill window: 2026-01-01 → today.
 - Reporting lag (Davinder): any "last N days" P&L ends 2 days ago (skip today + yesterday) so Amazon orders, labels and links settle.
 - Product cost priority: confirmed Amazon link (actual) > finance.sku_landed_cost (Davinder's own-stock cost) > SKU avg Amazon cost (estimate).
+  Returns (Davinder): own-stock item comes back → restock_credit (+product cost); outbound label/packaging stay a loss; return label is a cost.
+  Amazon-bought items go back to Amazon on Amazon's prepaid label → amazon_refund credits product cost; our outbound label/packaging stay a loss.
   Colour variants of the 10000mAh LCD bank are Amazon-bought; only Black (B09WHPDB6C, S851596) is own stock at 9.50.
 - Statuses excluded from P&L: CANCELED, REFUSED, WAITING_DEBIT_PAYMENT.
 - Read-only on Gmail except adding a label `ldas-pnl/processed` to parsed messages.
