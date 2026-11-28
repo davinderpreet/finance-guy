@@ -83,6 +83,19 @@ export async function run(args: string[]) {
       WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount`);
     console.log("commission true-ups", trued.rowCount);
 
+    // Month-level Best Buy costs (Davinder: manual invoices are monthly BB ads). Pre-tax; HST is an ITC.
+    await pool.query(`
+      INSERT INTO finance.monthly_costs (month, category, amount, source, note)
+      SELECT date_trunc('month', transaction_date AT TIME ZONE 'America/Toronto')::date, cat, round(sum(-amount), 2), 'bb_ledger', note
+      FROM (SELECT transaction_date, amount,
+              CASE WHEN transaction_type = 'MANUAL_INVOICE' THEN 'ads' ELSE 'other' END cat,
+              CASE WHEN transaction_type = 'MANUAL_INVOICE' THEN 'Best Buy ads (manual invoices)'
+                   ELSE 'Best Buy subscription and manual credits' END note
+            FROM finance.bb_transactions
+            WHERE transaction_type IN ('MANUAL_INVOICE','MANUAL_CREDIT','SUBSCRIPTION_FEE') AND transaction_date >= '2026-01-01') x
+      GROUP BY 1, 2, 5
+      ON CONFLICT (month, category, source) DO UPDATE SET amount = EXCLUDED.amount, note = EXCLUDED.note`);
+
     // IV01 accounting documents (payout statements, manual invoices with their descriptions).
     let offset = 0, docs = 0;
     for (;;) {
