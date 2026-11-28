@@ -21,7 +21,7 @@ test("warehouse order, ON HST, tax rounded per unit (qty 2)", () => {
   assert.equal(o.ship_to_province, "ON");
   assert.equal(o.item_subtotal, 30.38);
   const t = splitTax(o.items, 0, o.total_charged!, ON);
-  assert.deepEqual(t, { tax_total: 3.94, tax_expected: 3.94, tax_recoverable: 3.94, tax_nonrecoverable: 0, tax_check: "ok" });
+  assert.deepEqual(t, { pretax_cost: 30.38, discount: 0, tax_total: 3.94, tax_expected: 3.94, tax_recoverable: 3.94, tax_nonrecoverable: 0, tax_check: "ok" });
 });
 
 test("direct-to-customer Quebec: QST is a cost", () => {
@@ -48,9 +48,19 @@ test("direct-to-customer Saskatchewan: PST is a cost", () => {
   assert.equal(t.tax_recoverable, 6.15);
 });
 
-test("coupon/shipping mismatch is flagged, not guessed", () => {
-  const t = splitTax([{ unit_price: 27.19, quantity: 1 }], 0, 25.0, ON);
-  assert.equal(t.tax_check, "mismatch");
+test("Black Friday discount: cost = what was charged, not listed price (real NS order)", () => {
+  const NS = { recoverable_pct: 0.14, nonrecoverable_pct: 0 };
+  const t = splitTax([{ unit_price: 35.99, quantity: 1 }], 0, 36.92, NS);
+  assert.equal(t.tax_check, "discount_applied");
+  assert.equal(t.pretax_cost, 32.39);
+  assert.equal(t.discount, 3.6);
+  assert.equal(t.tax_total, 4.53);
+});
+test("QC discount keeps QST as cost on the discounted price (real order 639.98 -> 699.02)", () => {
+  const t = splitTax([{ unit_price: 319.99, quantity: 2 }], 0, 699.02, QC);
+  assert.equal(t.pretax_cost, 607.98);
+  assert.equal(t.discount, 32);
+  assert.equal(t.tax_nonrecoverable, 60.64);
 });
 
 test("refund email incl. tax -> pre-tax", () => {

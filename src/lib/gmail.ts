@@ -38,7 +38,12 @@ async function api(path: string, params: Record<string, string> = {}): Promise<a
     const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}?${qs}`, {
       headers: { Authorization: `Bearer ${await accessToken()}` }, signal: AbortSignal.timeout(60_000),
     });
-    if ((res.status === 429 || res.status >= 500) && attempt <= 4) { await new Promise((r) => setTimeout(r, 2000 * attempt)); continue; }
+    if (res.status === 429 || res.status >= 500 || res.status === 403) {
+      const body = await res.text();
+      const rateLimited = res.status !== 403 || /quota|rate ?limit|userRateLimitExceeded/i.test(body);
+      if (rateLimited && attempt <= 6) { await new Promise((r) => setTimeout(r, Math.min(60_000, 5_000 * 2 ** (attempt - 1)))); continue; }
+      throw new Error(`Gmail ${path} ${res.status}: ${body.slice(0, 200)}`);
+    }
     if (!res.ok) throw new Error(`Gmail ${path} ${res.status}: ${(await res.text()).slice(0, 200)}`);
     return res.json();
   }

@@ -35,6 +35,7 @@ export async function run(args: string[]) {
     for (const id of ids) {
       stats.seen++;
       if (done.has(id)) { stats.skipped++; continue; }
+      await new Promise((r) => setTimeout(r, 120)); // stay well under Gmail's per-user quota
       let kind = "other", ref: string | null = null, received: Date | null = null;
       try {
         const m = await getMessage(id);
@@ -50,24 +51,25 @@ export async function run(args: string[]) {
             ref = p.amazon_order_id;
             const rate = p.ship_to_province ? rates.get(p.ship_to_province) ?? null : null;
             const t = splitTax(p.items, 0, p.total_charged!, rate);
-            if (t.tax_check !== "ok") stats.taxMismatch++;
+            if (t.tax_check !== "ok") stats.taxMismatch++; // discount_applied / extra_charge / unknown_province
             const c = await pool.connect();
             try {
               await c.query("BEGIN");
               await c.query(
                 `INSERT INTO finance.amazon_orders (amazon_order_id, order_date, ship_to_name, ship_to_city, ship_to_province,
                    ships_to_warehouse, is_business, item_subtotal, total_charged, tax_estimate, tax_total, tax_recoverable,
-                   tax_nonrecoverable, tax_expected, tax_check, source_msg_id, raw)
-                 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15)
+                   tax_nonrecoverable, tax_expected, tax_check, source_msg_id, raw, pretax_cost, discount)
+                 VALUES ($1,$2,$3,$4,$5,$6,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15,$16,$17)
                  ON CONFLICT (amazon_order_id) DO UPDATE SET ship_to_name=EXCLUDED.ship_to_name, ship_to_city=EXCLUDED.ship_to_city,
                    ship_to_province=EXCLUDED.ship_to_province, ships_to_warehouse=EXCLUDED.ships_to_warehouse,
                    is_business = finance.amazon_orders.is_business OR EXCLUDED.is_business,
                    item_subtotal=EXCLUDED.item_subtotal, total_charged=EXCLUDED.total_charged, tax_estimate=EXCLUDED.tax_estimate,
                    tax_total=EXCLUDED.tax_total, tax_recoverable=EXCLUDED.tax_recoverable, tax_nonrecoverable=EXCLUDED.tax_nonrecoverable,
-                   tax_expected=EXCLUDED.tax_expected, tax_check=EXCLUDED.tax_check, source_msg_id=EXCLUDED.source_msg_id, raw=EXCLUDED.raw`,
+                   tax_expected=EXCLUDED.tax_expected, tax_check=EXCLUDED.tax_check, source_msg_id=EXCLUDED.source_msg_id, raw=EXCLUDED.raw,
+                   pretax_cost=EXCLUDED.pretax_cost, discount=EXCLUDED.discount`,
                 [p.amazon_order_id, m.date, p.ship_to_name, p.ship_to_city, p.ship_to_province, p.ships_to_warehouse,
                  p.item_subtotal, p.total_charged, t.tax_total, t.tax_recoverable, t.tax_nonrecoverable, t.tax_expected, t.tax_check,
-                 id, JSON.stringify({ items: p.items })]);
+                 id, JSON.stringify({ items: p.items }), t.pretax_cost, t.discount]);
               // Insert items only once (keeps any learned bb_sku mapping on re-runs).
               const has = (await c.query("SELECT 1 FROM finance.amazon_order_items WHERE amazon_order_id=$1 LIMIT 1", [p.amazon_order_id])).rowCount;
               if (!has) for (const it of p.items) await c.query(

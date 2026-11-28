@@ -77,10 +77,11 @@ export async function run(args: string[]) {
     const cost = await c.query(`
       INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
       SELECT l.bb_order_id, ao.order_date, 'amazon_cost',
-             -round((ao.item_subtotal + ao.shipping_charged + coalesce(ao.tax_nonrecoverable, 0)) * l.cost_share, 2),
-             ao.tax_check <> 'ok', 'gmail_amazon', ao.amazon_order_id,
+             -round((coalesce(ao.pretax_cost, ao.item_subtotal + ao.shipping_charged) + coalesce(ao.tax_nonrecoverable, 0)) * l.cost_share, 2),
+             ao.tax_check IN ('extra_charge','unknown_province','unchecked'), 'gmail_amazon', ao.amazon_order_id,
              'amazon ' || ao.amazon_order_id || ' via ' || l.method ||
-               CASE WHEN coalesce(ao.tax_nonrecoverable,0) > 0 THEN ' incl. PST/QST ' || ao.tax_nonrecoverable ELSE '' END
+               CASE WHEN coalesce(ao.tax_nonrecoverable,0) > 0 THEN ' incl. PST/QST ' || ao.tax_nonrecoverable ELSE '' END ||
+               CASE WHEN coalesce(ao.discount,0) > 0 THEN ' after Amazon discount ' || ao.discount ELSE '' END
       FROM finance.order_links l JOIN finance.amazon_orders ao USING (amazon_order_id)
       WHERE l.status = 'confirmed'
       ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE
