@@ -16,7 +16,9 @@ export async function run(args: string[]) {
     (await pool.query("SELECT province, recoverable_pct, nonrecoverable_pct FROM finance.tax_rates")).rows
       .map((r) => [r.province, { recoverable_pct: Number(r.recoverable_pct), nonrecoverable_pct: Number(r.nonrecoverable_pct) }]),
   );
-  const backfill = args.includes("--backfill");
+  // A full re-read also happens while any message is marked 'retry' (set when a parser learns a new email format).
+  const backfill = args.includes("--backfill")
+    || !!(await pool.query("SELECT 1 FROM finance.ingest_log WHERE status = 'retry' LIMIT 1")).rowCount;
   const cursor = backfill ? null : await getCursor(SOURCE);
   // Gmail 'after:' is day-granular; re-read 2 days, ingest_log de-dupes.
   const since = cursor ? new Date(new Date(cursor).getTime() - 2 * 864e5) : new Date(process.env.BACKFILL_FROM ?? "2026-01-01");
