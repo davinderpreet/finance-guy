@@ -60,7 +60,7 @@ async function miraklGet(path: string, params: Record<string, string | number>):
       await new Promise((r) => setTimeout(r, 5_000));
       continue;
     }
-    console.log(`mirakl GET ${path} ${qs.get("order_ids") ? "order_ids=" + qs.get("order_ids") : "offset=" + (qs.get("offset") ?? 0)} -> ${res.status} in ${Date.now() - t0}ms`);
+    console.log(`mirakl GET ${path} ${qs.get("order_ids") ? `order_ids(${qs.get("order_ids")!.split(",").length})` : "offset=" + (qs.get("offset") ?? 0)} -> ${res.status} in ${Date.now() - t0}ms`);
     if (res.status === 429 && attempt <= 5) {
       const wait = Math.min(Number(res.headers.get("retry-after") ?? 10), 120) * 1000;
       console.log(`mirakl rate-limited, waiting ${wait / 1000}s (attempt ${attempt}/5)`);

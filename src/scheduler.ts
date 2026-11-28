@@ -14,7 +14,9 @@ type Job = { name: string; everyMin: number; load: () => Promise<{ run: (args: s
 
 const JOBS: Job[] = [
   { name: "mirakl_sync", everyMin: 60, load: () => import("./jobs/mirakl_sync.js") },
-  // amazon_gmail (60), matcher (60), stallion_sync (180), uline_sync (1440) are added as each piece ships.
+  { name: "amazon_gmail", everyMin: 60, load: () => import("./jobs/amazon_gmail.js") },
+  { name: "matcher", everyMin: 60, load: () => import("./jobs/matcher.js") },
+  // stallion_sync (180), uline_sync (1440) are added as each piece ships.
 ];
 
 const running = new Set<string>();
@@ -52,10 +54,9 @@ if (process.env.PAUSE_JOBS === "1") {
 
 function start() {
 console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
-for (const job of JOBS) {
-  void tick(job);
-  setInterval(() => void tick(job), job.everyMin * 60_000);
-}
+const pipeline = async () => { for (const job of JOBS) await tick(job); };
+void pipeline();
+setInterval(() => void pipeline(), 60 * 60_000);
 }
 
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
