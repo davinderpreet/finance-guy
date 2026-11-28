@@ -3,12 +3,13 @@
 import http from "node:http";
 import crypto from "node:crypto";
 import { db } from "./db.js";
+import { googleClient } from "./lib/googleClient.js";
 
 const ALLOWED = (process.env.GMAIL_ALLOWED_EMAIL ?? "davinderpreet3@gmail.com").toLowerCase();
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const states = new Map<string, number>();
-const clientId = () => (process.env.GMAIL_CLIENT_ID ?? "").trim();
-const clientSecret = () => (process.env.GMAIL_CLIENT_SECRET ?? "").trim();
+const clientId = () => googleClient().id;
+const clientSecret = () => googleClient().secret;
 function idFingerprint() {
   const id = clientId();
   if (!id) return "missing";

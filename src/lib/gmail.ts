@@ -1,5 +1,6 @@
 // Minimal Gmail API client (read-only). OAuth refresh-token flow; no SDK needed.
 import { db } from "../db.js";
+import { googleClient } from "./googleClient.js";
 
 let token: { value: string; exp: number } | null = null;
 
@@ -11,7 +12,7 @@ async function refreshToken(): Promise<string | null> {
 }
 
 export async function gmailConfigured() {
-  return !!(process.env.GMAIL_CLIENT_ID && process.env.GMAIL_CLIENT_SECRET && (await refreshToken()));
+  return !!(googleClient().id && googleClient().secret && (await refreshToken()));
 }
 
 async function accessToken(): Promise<string> {
@@ -20,7 +21,7 @@ async function accessToken(): Promise<string> {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: process.env.GMAIL_CLIENT_ID!.trim(), client_secret: process.env.GMAIL_CLIENT_SECRET!.trim(),
+      client_id: googleClient().id, client_secret: googleClient().secret,
       refresh_token: (await refreshToken())!, grant_type: "refresh_token",
     }),
     signal: AbortSignal.timeout(30_000),
