@@ -23,4 +23,4 @@ SELECT event_type, count(*), sum(amount) FROM finance.cost_events WHERE event_ty
 ## Cloud (no local machine)
 - Railway → Deploy from GitHub `finance-guy`. railway.json sets build + `node dist/src/scheduler.js` (always on, restarts on crash).
 - Variables: DATABASE_URL, MIRAKL_BASE_URL, MIRAKL_API_KEY (+ later GMAIL_*, STALLION_API_TOKEN).
-- First deploy: set `RUN_ON_BOOT=mirakl_sync --probe`, read Deploy Logs, then change to `mirakl_sync --backfill`, then remove it.
+- First deploy: set `PAUSE_JOBS=1` and `RUN_ON_BOOT=mirakl_sync --probe`, read Deploy Logs. Then `RUN_ON_BOOT=mirakl_sync --backfill --dry`, then remove both variables to start the hourly schedule.

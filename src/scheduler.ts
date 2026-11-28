@@ -33,10 +33,19 @@ if (boot) {
   if (job) await (await job.load()).run(args).catch((e) => console.error("boot run failed:", e));
 }
 
+if (process.env.PAUSE_JOBS === "1") {
+  console.log("PAUSE_JOBS=1 → scheduled jobs paused (boot command only). Remove the variable to start the schedule.");
+  setInterval(() => {}, 1 << 30); // stay alive so Railway logs remain readable
+} else {
+  start();
+}
+
+function start() {
 console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
 for (const job of JOBS) {
   void tick(job);
   setInterval(() => void tick(job), job.everyMin * 60_000);
+}
 }
 
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
