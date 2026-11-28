@@ -60,6 +60,31 @@ export async function run(args: string[]) {
                    WHERE NOT is_business AND EXISTS (SELECT 1 FROM finance.order_links l
                      WHERE l.amazon_order_id = ao.amazon_order_id AND l.status = 'confirmed')`);
 
+    // Rule (Davinder 2026-11-28): Black 10K ships from LDAS stock. A BB order whose lines are all always_own_stock
+    // SKUs, shipped on a Stallion label, with the Amazon order going to the warehouse -> the typed Amazon # is wrong.
+    // Reject the link (stock_cost then posts the landed cost). Amazon-direct buys of Black keep their Amazon cost.
+    const ownStockRule = await c.query(`
+      UPDATE finance.order_links l SET status = 'rejected', issue = 'own_stock_rule', reviewed_by = 'rule:black_own_stock'
+      FROM finance.amazon_orders ao
+      WHERE ao.amazon_order_id = l.amazon_order_id AND l.status = 'confirmed' AND ao.ships_to_warehouse IS TRUE
+        AND EXISTS (SELECT 1 FROM finance.shipping_labels s WHERE s.bb_order_id = l.bb_order_id AND NOT s.is_return)
+        AND NOT EXISTS (SELECT 1 FROM finance.v_order_lines i WHERE i.order_id = l.bb_order_id
+                        AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost c WHERE c.sku = i.sku AND c.always_own_stock))`);
+
+    // Amazon # reused: one Amazon order confirmed on several BB orders but with fewer units than those orders need
+    // (own-stock lines excluded) -> don't trust the split. Flag every link; the amazon_cost below goes in as unresolved.
+    const reused = await c.query(`
+      WITH g AS (
+        SELECT l.amazon_order_id, count(*) n,
+          (SELECT coalesce(sum(a.quantity), 0) FROM finance.amazon_order_items a WHERE a.amazon_order_id = l.amazon_order_id) amz_units,
+          sum((SELECT coalesce(sum(i.quantity), 0) FROM finance.v_order_lines i WHERE i.order_id = l.bb_order_id
+               AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost c WHERE c.sku = i.sku))) bb_units
+        FROM finance.order_links l WHERE l.status = 'confirmed' GROUP BY 1)
+      UPDATE finance.order_links l
+      SET issue = CASE WHEN g.n > 1 AND g.amz_units > 0 AND g.amz_units < g.bb_units THEN 'amazon_reused' END
+      FROM g WHERE g.amazon_order_id = l.amazon_order_id AND l.status = 'confirmed'
+        AND l.issue IS DISTINCT FROM CASE WHEN g.n > 1 AND g.amz_units > 0 AND g.amz_units < g.bb_units THEN 'amazon_reused' END`);
+
     // Cost share: an Amazon order linked to several BB orders is split by BB revenue.
     await c.query(`
       WITH rev AS (
@@ -78,10 +103,11 @@ export async function run(args: string[]) {
       INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
       SELECT l.bb_order_id, ao.order_date, 'amazon_cost',
              -round((coalesce(ao.pretax_cost, ao.item_subtotal + ao.shipping_charged) + coalesce(ao.tax_nonrecoverable, 0)) * l.cost_share, 2),
-             ao.tax_check IN ('extra_charge','unknown_province','unchecked'), 'gmail_amazon', ao.amazon_order_id,
+             coalesce(ao.tax_check IN ('extra_charge','unknown_province','unchecked'), false) OR coalesce(l.issue = 'amazon_reused', false), 'gmail_amazon', ao.amazon_order_id,
              'amazon ' || ao.amazon_order_id || ' via ' || l.method ||
                CASE WHEN coalesce(ao.tax_nonrecoverable,0) > 0 THEN ' incl. PST/QST ' || ao.tax_nonrecoverable ELSE '' END ||
-               CASE WHEN coalesce(ao.discount,0) > 0 THEN ' after Amazon discount ' || ao.discount ELSE '' END
+               CASE WHEN coalesce(ao.discount,0) > 0 THEN ' after Amazon discount ' || ao.discount ELSE '' END ||
+               CASE WHEN l.issue = 'amazon_reused' THEN ' | UNRESOLVED: Amazon # used on several BB orders' ELSE '' END
       FROM finance.order_links l JOIN finance.amazon_orders ao USING (amazon_order_id)
       WHERE l.status = 'confirmed'
       ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE
@@ -125,7 +151,7 @@ export async function run(args: string[]) {
            AND NOT EXISTS (SELECT 1 FROM finance.amazon_orders ao WHERE ao.amazon_order_id = l.amazon_order_id)) AS links_waiting_for_email`)).rows[0];
 
     console.log("matcher", { nameCityLinks: nameCity.rowCount, titleSuggestions: title.rowCount,
-      costEventsWritten: cost.rowCount, refundEvents: refunds.rowCount, amazonDirectShip: directShip.rowCount, ...summary });
+      costEventsWritten: cost.rowCount, ownStockRule: ownStockRule.rowCount, reusedFlags: reused.rowCount, refundEvents: refunds.rowCount, amazonDirectShip: directShip.rowCount, ...summary });
 
     if (dry) await c.query("ROLLBACK"); else { await c.query("COMMIT"); await setCursor("matcher", new Date().toISOString()); }
   } catch (e) {

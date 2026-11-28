@@ -37,6 +37,11 @@ parsing PDFs/odd emails, Gmail API, Mirakl API, Stallion API v5.
   Returns (Davinder): own-stock item comes back → restock_credit (+product cost); outbound label/packaging stay a loss; return label is a cost.
   Amazon-bought items go back to Amazon on Amazon's prepaid label → amazon_refund credits product cost; our outbound label/packaging stay a loss.
   Colour variants of the 10000mAh LCD bank are Amazon-bought; only Black (B09WHPDB6C, S851596) is own stock at 9.50.
+  Black 10K rule (Davinder 2026-11-28): SKUs with `sku_landed_cost.always_own_stock` (B09WHPDB6C, S851596) on a Stallion-labelled
+  order always cost landed cost; an Amazon # typed on a Black-only warehouse order is rejected (`issue='own_stock_rule'`).
+  Mixed orders (own-stock + Amazon lines): own-stock lines keep landed cost, Amazon order covers the rest.
+  Amazon # reused: one Amazon order on several BB orders with fewer units than needed -> never split silently;
+  links get `issue='amazon_reused'`, amazon_cost is_estimate=true (unresolved), listed in `finance.v_link_issues` for the brief.
 - Statuses excluded from P&L: CANCELED, REFUSED, WAITING_DEBIT_PAYMENT.
 - Read-only on Gmail except adding a label `ldas-pnl/processed` to parsed messages.
 

@@ -91,7 +91,8 @@ async function store(orders: MiraklOrder[], dry: boolean) {
           `INSERT INTO finance.order_links (bb_order_id, amazon_order_id, method, confidence, status, reviewed_by)
            VALUES ($1,$2,'shop_reference',1,'confirmed','shop_reference')
            ON CONFLICT (bb_order_id, amazon_order_id) DO UPDATE
-             SET method='shop_reference', confidence=1, status='confirmed', reviewed_by='shop_reference'`, [o.order_id, amz]);
+             SET method='shop_reference', confidence=1, status='confirmed', reviewed_by='shop_reference'
+             WHERE finance.order_links.reviewed_by IS DISTINCT FROM 'rule:black_own_stock'`, [o.order_id, amz]);
         stats.links++;
       }
       if (m.amazonIds.length) await client.query(
