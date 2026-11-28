@@ -6,7 +6,11 @@ export function db(): pg.Pool {
   if (!pool) {
     const url = process.env.DATABASE_URL;
     if (!url) throw new Error("DATABASE_URL is not set");
-    pool = new pg.Pool({ connectionString: url, max: 5, ssl: { rejectUnauthorized: false } });
+    // Strip sslmode from the URL (pg warns about its semantics) and set TLS explicitly.
+    const clean = url.replace(/([?&])sslmode=[^&]*&?/, "$1").replace(/[?&]$/, "");
+    pool = new pg.Pool({ connectionString: clean, max: 5, ssl: { rejectUnauthorized: false },
+      connectionTimeoutMillis: 15_000, idleTimeoutMillis: 30_000, query_timeout: 120_000 });
+    pool.on("error", (e) => console.error("pg pool error:", e.message));
   }
   return pool;
 }

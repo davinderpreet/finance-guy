@@ -1,6 +1,14 @@
 // Always-on worker: runs every job on its own interval, forever. Railway start command: `npm start`.
 // One-off runs still work: `node dist/src/run.js mirakl_sync --probe` (Railway shell or a temporary start command).
-import { closeDb } from "./db.js";
+import { closeDb, db } from "./db.js";
+
+console.log(`Finance Guy starting ${new Date().toISOString()} node ${process.version} pause=${process.env.PAUSE_JOBS ?? ""} boot="${process.env.RUN_ON_BOOT ?? ""}"`);
+try {
+  const r = await db().query("select now() as t, current_database() as d");
+  console.log(`db ok: ${r.rows[0].d} @ ${r.rows[0].t.toISOString()}`);
+} catch (e: any) {
+  console.error(`db connect FAILED: ${e?.message ?? e}`);
+}
 
 type Job = { name: string; everyMin: number; load: () => Promise<{ run: (args: string[]) => Promise<void> }> };
 
