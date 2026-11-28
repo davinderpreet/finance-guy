@@ -18,14 +18,14 @@ CREATE TABLE IF NOT EXISTS finance.fixed_costs (
 );
 
 INSERT INTO finance.fixed_costs (item, category, amount_cad, original_amount, currency, billing, effective_from, source, note) VALUES
- ('Warehouse rent + utilities', 'warehouse', 650.00, 650.00, 'CAD', 'monthly', '2026-11-01', 'davinder', 'all in'),
- ('Staff: Honey, Chacha, Khushe, Barbie', 'staff', 675.00, 43000, 'INR', 'monthly', '2026-11-01', 'davinder', 'INR 25K+5K+5K+8K = $675 CAD'),
- ('Claude', 'software', 146.28, 100.00, 'USD', 'monthly', '2026-11-01', 'davinder', '$100 USD x 1.4628'),
- ('Lovable Pro 2', 'software', 73.14, 50.00, 'USD', 'monthly', '2026-11-01', 'gmail', 'receipt 2978-6432-8268, ex-HST'),
- ('Seller Labs Profit Genius', 'software', 58.50, 39.99, 'USD', 'monthly', '2026-11-01', 'gmail', 'receipt 2845-9057'),
- ('Canva', 'software', 10.83, 130.00, 'CAD', 'yearly', '2026-11-01', 'davinder', '$130/yr / 12'),
- ('Railway Hobby', 'software', 7.31, 5.00, 'USD', 'monthly', '2026-11-01', 'gmail', 'receipt 2160-4126'),
- ('ElevenLabs Starter', 'software', 7.31, 5.00, 'USD', 'monthly', '2026-11-01', 'gmail', 'receipt 2844-0411-1223, ex-HST')
+ ('Warehouse rent + utilities', 'warehouse', 650.00, 650.00, 'CAD', 'monthly', '2026-01-01', 'davinder', 'all in'),
+ ('Staff: Honey, Chacha, Khushe, Barbie', 'staff', 675.00, 43000, 'INR', 'monthly', '2026-01-01', 'davinder', 'INR 25K+5K+5K+8K = $675 CAD'),
+ ('Claude', 'software', 146.28, 100.00, 'USD', 'monthly', '2026-01-01', 'davinder', '$100 USD x 1.4628'),
+ ('Lovable Pro 2', 'software', 73.14, 50.00, 'USD', 'monthly', '2026-01-01', 'gmail', 'receipt 2978-6432-8268, ex-HST'),
+ ('Seller Labs Profit Genius', 'software', 58.50, 39.99, 'USD', 'monthly', '2026-01-01', 'gmail', 'receipt 2845-9057'),
+ ('Canva', 'software', 10.83, 130.00, 'CAD', 'yearly', '2026-01-01', 'davinder', '$130/yr / 12'),
+ ('Railway Hobby', 'software', 7.31, 5.00, 'USD', 'monthly', '2026-01-01', 'gmail', 'receipt 2160-4126'),
+ ('ElevenLabs Starter', 'software', 7.31, 5.00, 'USD', 'monthly', '2026-01-01', 'gmail', 'receipt 2844-0411-1223, ex-HST')
 ON CONFLICT (item, effective_from) DO UPDATE SET amount_cad = EXCLUDED.amount_cad, note = EXCLUDED.note;
 
 -- One row per month per fixed cost, Best Buy share applied.
