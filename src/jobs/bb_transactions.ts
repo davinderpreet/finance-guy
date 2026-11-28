@@ -67,7 +67,27 @@ export async function run(args: string[]) {
       token = r.next_page_token ?? undefined;
       if (token) await new Promise((res) => setTimeout(res, 3_500));   // stay under 20 calls/min
     } while (token);
-    console.log("bb_transactions", { lines: n, types });
+    // IV01 accounting documents (payout statements, manual invoices with their descriptions).
+    let offset = 0, docs = 0;
+    for (;;) {
+      const r = await miraklGet("/invoices", { max: 100, offset, start_date: "2025-12-01T00:00:00Z" } as any);
+      const rows: any[] = r.invoices ?? [];
+      for (const d of rows) {
+        docs++;
+        const desc = (d.details ?? []).map((x: any) => `${x.description} (${x.amount_excl_taxes})`).join(" | ");
+        const charged = (d.details ?? []).reduce((a: number, x: any) => a + Number(x.amount_excl_taxes ?? 0) + (x.taxes ?? []).reduce((b: number, t: any) => b + Number(t.amount ?? 0), 0), 0);
+        await pool.query(
+          `INSERT INTO finance.bb_invoices (id, invoice_id, doc_type, issue_date, start_time, end_time, state, amount_transferred, total_charged_incl_tax, description, raw)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+           ON CONFLICT (id) DO UPDATE SET state=EXCLUDED.state, amount_transferred=EXCLUDED.amount_transferred, description=EXCLUDED.description, raw=EXCLUDED.raw`,
+          [d.id, d.invoice_id ?? null, d.type ?? null, d.issue_date ?? null, d.start_time ?? null, d.end_time ?? null, d.state ?? null,
+           d.summary?.amount_transferred ?? null, Math.round(charged * 100) / 100, desc, JSON.stringify(d)]);
+      }
+      if (rows.length < 100) break;
+      offset += 100;
+      await new Promise((res) => setTimeout(res, 3_500));
+    }
+    console.log("bb_transactions", { lines: n, types, accountingDocs: docs });
     await setCursor(SOURCE, newest);
   } catch (e: any) { await setError(SOURCE, String(e?.message ?? e)); throw e; }
 }
