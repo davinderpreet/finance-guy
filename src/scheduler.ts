@@ -60,9 +60,14 @@ if (process.env.PAUSE_JOBS === "1") {
 
 function start() {
 console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
-const pipeline = async () => { for (const job of JOBS) await tick(job); };
-void pipeline();
-setInterval(() => void pipeline(), 60 * 60_000);
+// Two lanes so a long Gmail backfill never blocks costing. Each lane runs its jobs in order, hourly;
+// tick() skips a job that is still running from the previous hour.
+const SLOW = new Set(["amazon_gmail", "uline_sync"]);
+const lane = (jobs: Job[]) => async () => { for (const job of jobs) await tick(job); };
+const main = lane(JOBS.filter((j) => !SLOW.has(j.name)));
+const slow = lane(JOBS.filter((j) => SLOW.has(j.name)));
+void main(); void slow();
+setInterval(() => { void main(); void slow(); }, 60 * 60_000);
 }
 
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
