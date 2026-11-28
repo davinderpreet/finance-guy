@@ -1,0 +1,17 @@
+// Usage: node dist/src/run.js <job> [--dry] [--backfill] [--probe] [--fill-gaps]
+import { closeDb } from "./db.js";
+
+const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void> }>> = {
+  mirakl_sync: () => import("./jobs/mirakl_sync.js"),
+};
+
+const [job, ...args] = process.argv.slice(2);
+if (!job || !jobs[job]) {
+  console.error(`usage: run <${Object.keys(jobs).join("|")}> [--dry] [--backfill] [--probe] [--fill-gaps]`);
+  process.exit(1);
+}
+const t0 = Date.now();
+(await jobs[job]()).run(args)
+  .then(() => console.log(`${job} done in ${((Date.now() - t0) / 1000).toFixed(1)}s`))
+  .catch((e) => { console.error(`${job} failed:`, e); process.exitCode = 1; })
+  .finally(closeDb);

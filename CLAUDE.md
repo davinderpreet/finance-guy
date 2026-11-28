@@ -1,0 +1,132 @@
+# Finance Guy — LDAS Best Buy P&L agent (build spec)
+
+## Repo layout
+```
+finance-guy/
+  CLAUDE.md
+  migrations/            # 001, 002 already applied to Neon prod — never re-run destructively
+  src/
+    db.ts                # pg pool, DATABASE_URL, search_path=finance,public
+    lib/{mirakl,gmail,stallion,claude,ledger}.ts   # ledger.ts = upsertEvent() — the ONLY writer to cost_events
+    jobs/{mirakl_sync,amazon_gmail,matcher,stallion_sync,uline_sync,packaging_cost,daily_brief}.ts
+    run.ts               # `node dist/run.js <job> [--backfill]`
+  web/                   # Next.js app on Vercel: Today, Orders, Review, Setup, Ask
+  scripts/check.ts       # acceptance checks
+```
+Every job: dry-run flag (`--dry`), logs counts in/out, writes finance.sync_state, safe to re-run.
+
+Goal: every Best Buy (Mirakl) order from 2026-01-01 onward gets an exact P&L:
+revenue − BB commission − product cost (Amazon purchase or own stock) − packaging (ULINE) − label (Stallion)
+± refunds/returns. Daily + monthly P&L and cash flow, fully automatic, exceptions surfaced daily.
+
+Stack: Node.js (TypeScript) on Railway cron, Neon Postgres (project `shy-cherry-59422918`), Claude API for
+parsing PDFs/odd emails, Gmail API, Mirakl API, Stallion API v5.
+
+## Locked rules
+- Everything lives in schema `finance`. **Never write to `public.*`** (owned by the existing BB sync).
+  Schema: `migrations/001_finance_schema.sql` (already applied to prod).
+- `finance.cost_events` is the ledger. Sign: + money in, − money out, CAD.
+  Idempotent: always `INSERT ... ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE SET amount=EXCLUDED.amount, is_estimate=EXCLUDED.is_estimate`.
+  Corrections = upsert or a new event, never deletes.
+- P&L is **pre-tax**. Amazon totals include HST: store `total_charged`, post cost as
+  `-(total_charged / (1 + HST_RATE))` (HST_RATE=0.13, env `CLAIMS_ITC=true`; if false, post the full total).
+- Ad spend is NOT allocated to orders. It goes to `finance.monthly_costs` (category `ads`) → `v_monthly_pnl`.
+- Backfill window: 2026-01-01 → today.
+- Statuses excluded from P&L: CANCELED, REFUSED, WAITING_DEBIT_PAYMENT.
+- Read-only on Gmail except adding a label `ldas-pnl/processed` to parsed messages.
+
+## Env
+```
+DATABASE_URL=            # Neon, finance schema
+MIRAKL_BASE_URL= MIRAKL_API_KEY=
+GMAIL_CLIENT_ID= GMAIL_CLIENT_SECRET= GMAIL_REFRESH_TOKEN=   # davinderpreet3@gmail.com, scope gmail.modify
+STALLION_API_TOKEN=      # Account Settings > API Token; scopes incl. billing:read
+STALLION_BASE_URL=https://ship.stallion.ca/api/v5
+ANTHROPIC_API_KEY=
+HST_RATE=0.13 CLAIMS_ITC=true
+BACKFILL_FROM=2026-01-01
+```
+
+## Jobs (src/jobs/*, each records to finance.sync_state)
+
+### 1. mirakl_sync (hourly)
+- Orders OR11 (updated since cursor): upsert `finance.bb_order_refs` (order_id, shop reference, tracking, carrier).
+  The Amazon order # is typed into the order's shop/seller reference field — confirm the exact JSON path on a
+  known recent order before coding (likely `references.order_reference_for_seller`).
+- Re-pull order lines for orders missing from `public.order_items` (1,387 in 2026) → write `revenue_item` +
+  `commission` events directly to finance (replace the `-total` estimate row: set amount 0 / delete not allowed →
+  upsert it to 0 with note `superseded`).
+- Refunds: each order line refund → `customer_refund` (−amount, source_ref=refund id) and
+  `commission_refund` (+commission refunded). Return/refund date = event_date.
+- Accounting: pull transaction logs / payment statements (Mirakl TL/IV endpoints — confirm which are enabled for
+  this shop) → `finance.payouts` + `cash_movements(in, bb_payout)`. Use statement commission to true-up
+  `commission` per order when it differs.
+
+### 2. amazon_gmail (hourly; backfill on first run)
+Senders & parsing (verified on real emails):
+- `auto-confirm@amazon.ca` subject `Ordered: ...` → body has `Order #\n7xx-xxxxxxx-xxxxxxx`, ship-to line
+  (e.g. `LDAS – Brampton, Ontario`), item blocks `* <title>\n  Quantity: N\n  31.99 CAD`, and `Total\n65.06 CAD`.
+  `is_business = ship_to ILIKE '%LDAS%'`. Personal orders are stored but never linked/costed.
+- `shipment-tracking@amazon.ca` `Shipped: ...` → status=shipped.
+- `return@amazon.ca` `Refund issued` / `Your refund for` → `Order #...`, `Total refund* $18.07` → `amazon_refunds`.
+- `order-update@amazon.ca` `Return requested for order ...` → status=returned (no money yet).
+- `payments-update@amazon.ca` Payment declined → flag exception.
+- Multiple orders can share one email; one order can span emails — key by Order #.
+- Regex first; on parse failure send body to Claude (structured JSON tool) and log `parser=llm`.
+- Every business purchase → `cash_movements(out, amazon_purchase)`; refund → `cash_movements(in, amazon_refund)`.
+- Gmail query for backfill: `from:(auto-confirm@amazon.ca OR return@amazon.ca OR shipment-tracking@amazon.ca OR order-update@amazon.ca) after:2025/12/20`.
+
+### 3. matcher (after 1 & 2)
+1. Exact: `bb_order_refs.shop_reference` normalised (`\d{3}-\d{7}-\d{7}`) = `amazon_order_id` → link
+   method=shop_reference, confirmed. One shop ref may contain several Amazon #s (split on space/comma).
+2. Auto-suggest for BB orders (≥24h old, no link, route not own-stock): business Amazon orders placed 0–3 days
+   after BB order date, qty match, title↔BB SKU similarity (learned `amazon_order_items.bb_sku` map first, then
+   fuzzy/Claude). confidence ≥0.9 → confirmed `auto`; 0.6–0.9 → `suggested` (review queue); else unmatched.
+3. One Amazon order → several BB orders: split `cost_share` by item price.
+4. On confirm: post `amazon_cost` = −(item price × qty share + shipping share) ex-HST per BB order.
+   Amazon refund on a linked order → `amazon_refund` (+, ex-HST).
+5. Learn: confirmed links write `amazon_order_items.bb_sku`.
+Own-stock orders (no Amazon link after 72h and SKU in `sku_landed_cost`) → `own_stock_cost` = −unit_cost × qty.
+
+### 4. stallion_sync (every 3h)
+- `GET /billing/transactions` (billing:read) since cursor; each entry has `shipment_id`, amount, and
+  `adjustment.reason` for carrier adjustments. Fetch shipment for tracking number.
+- Upsert `finance.shipping_labels`; match to BB order by tracking number (`bb_order_refs.tracking_number`),
+  fallback Stallion order reference / recipient name+postal vs `public.orders`.
+- Events: `label` (−cost), `label_adjustment` (±), return labels → `return_label`.
+- Top-ups (Credit Receipt emails / credit transactions) → `cash_movements(out, stallion_topup)` only — NOT P&L.
+
+### 5. uline_sync (daily)
+- Gmail `from:(accounts.receivable@uline.ca OR accountsreceivable@uline.ca) subject:Invoice has:attachment`.
+  PDF attachment → text → Claude extracts lines {item_no, description, qty, uom, unit_price}.
+- Upsert `packaging_price_history`, roll latest into `packaging_materials.unit_cost`.
+- Invoice total → `cash_movements(out, uline)`.
+
+### 6. packaging_cost (nightly)
+- For each order line: Σ over `sku_packaging` (effective at order date) qty_per_unit × qty × unit_cost
+  → `packaging` event (−). SKU without a packaging recipe → exception `missing_packaging`.
+
+### 7. daily_brief (07:00 America/Toronto)
+Query `v_daily_pnl` (yesterday + MTD), `v_order_pnl`:
+- Revenue, commission, product cost, packaging, shipping, refunds, profit, margin; MTD vs last month same days.
+- 10 worst orders with reason (e.g. Amazon price rose, refund + no return, label adjustment).
+- Exceptions: unmatched >48h, suggested links waiting, SKUs w/o packaging recipe, refunds where item not back at
+  warehouse in 14d, Amazon refunds still owed (returned to Amazon but no refund in 10d), payment declined.
+- Cash: BB payouts in vs Amazon + Stallion + ULINE out, week and MTD.
+Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_briefs` (create table).
+
+### 8. review UI (small Vercel page or Railway route)
+- Queue of `suggested` links: BB order ↔ Amazon order side by side, approve/reject.
+- SKU packaging recipe editor (pick ULINE items + qty per SKU) and own-stock landed cost editor.
+- Monthly costs entry (ads etc.).
+- Order drill-down: all cost_events for an order.
+
+## Build order
+1. mirakl_sync (refs, missing lines, refunds) → 2. amazon_gmail + backfill → 3. matcher → 4. stallion_sync →
+5. uline_sync + packaging_cost → 6. daily_brief → 7. review UI → 8. payouts/cash flow.
+
+## Acceptance checks
+- Pick 10 recent dropship orders by hand: P&L per order matches manual calc within $0.05.
+- ≥95% of 2026 dropship orders confirmed-linked; every unmatched one appears in the brief.
+- Re-running any job twice changes nothing (idempotency).
+- `SELECT costing_status, count(*) FROM finance.v_order_pnl GROUP BY 1` — `complete` grows each day.

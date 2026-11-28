@@ -1,0 +1,42 @@
+// Always-on worker: runs every job on its own interval, forever. Railway start command: `npm start`.
+// One-off runs still work: `node dist/src/run.js mirakl_sync --probe` (Railway shell or a temporary start command).
+import { closeDb } from "./db.js";
+
+type Job = { name: string; everyMin: number; load: () => Promise<{ run: (args: string[]) => Promise<void> }> };
+
+const JOBS: Job[] = [
+  { name: "mirakl_sync", everyMin: 60, load: () => import("./jobs/mirakl_sync.js") },
+  // amazon_gmail (60), matcher (60), stallion_sync (180), uline_sync (1440) are added as each piece ships.
+];
+
+const running = new Set<string>();
+
+async function tick(job: Job) {
+  if (running.has(job.name)) return; // never overlap the same job
+  running.add(job.name);
+  const t0 = Date.now();
+  try {
+    await (await job.load()).run([]);
+    console.log(`[${new Date().toISOString()}] ${job.name} ok ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+  } catch (e: any) {
+    console.error(`[${new Date().toISOString()}] ${job.name} FAILED:`, e?.message ?? e);
+  } finally {
+    running.delete(job.name);
+  }
+}
+
+// Optional one-shot on boot, e.g. RUN_ON_BOOT="mirakl_sync --probe" to read raw JSON in Railway logs.
+const boot = process.env.RUN_ON_BOOT?.trim();
+if (boot) {
+  const [name, ...args] = boot.split(/\s+/);
+  const job = JOBS.find((j) => j.name === name);
+  if (job) await (await job.load()).run(args).catch((e) => console.error("boot run failed:", e));
+}
+
+console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
+for (const job of JOBS) {
+  void tick(job);
+  setInterval(() => void tick(job), job.everyMin * 60_000);
+}
+
+for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
