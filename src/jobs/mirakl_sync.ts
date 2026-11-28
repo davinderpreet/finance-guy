@@ -13,6 +13,7 @@ export interface Mapped {
   amazonIds: string[];
   refundEvents: LedgerEvent[];
   lineEvents: LedgerEvent[]; // only used when public.order_items is missing this order
+  lines: { order_line_id: string; sku: string | null; quantity: number; line_total: number; state: string | null }[];
 }
 
 /** Pure mapping of one Mirakl order -> what we store. Unit-tested. */
@@ -25,6 +26,7 @@ export function mapOrder(o: MiraklOrder): Mapped {
   };
   const refundEvents: LedgerEvent[] = [];
   const lineEvents: LedgerEvent[] = [];
+  const lines: { order_line_id: string; sku: string | null; quantity: number; line_total: number; state: string | null }[] = [];
   const counted = !EXCLUDED.has(o.order_state);
   let shipping = 0;
 
@@ -32,6 +34,8 @@ export function mapOrder(o: MiraklOrder): Mapped {
     const ship = Number(l.shipping_price ?? 0);
     const itemRevenue = l.total_price != null ? Number(l.total_price) - ship : Number(l.price ?? 0);
     shipping += ship;
+    lines.push({ order_line_id: String(l.order_line_id), sku: l.offer_sku ?? null, quantity: Number(l.quantity ?? 1),
+                 line_total: itemRevenue, state: l.order_line_state ?? null });
     if (counted && l.order_line_state !== "CANCELED" && l.order_line_state !== "REFUSED") {
       lineEvents.push({ order_id: o.order_id, event_date: o.created_date, event_type: "revenue_item", amount: itemRevenue,
         source: "mirakl", source_ref: l.order_line_id, note: l.offer_sku ?? null });
@@ -51,7 +55,7 @@ export function mapOrder(o: MiraklOrder): Mapped {
   }
   if (counted && shipping) lineEvents.push({ order_id: o.order_id, event_date: o.created_date, event_type: "revenue_shipping",
     amount: shipping, source: "mirakl", source_ref: o.order_id });
-  return { ref, amazonIds: extractAmazonOrderIds(o), refundEvents, lineEvents };
+  return { ref, amazonIds: extractAmazonOrderIds(o), refundEvents, lineEvents, lines };
 }
 
 async function store(orders: MiraklOrder[], dry: boolean) {
@@ -95,6 +99,10 @@ async function store(orders: MiraklOrder[], dry: boolean) {
          WHERE bb_order_id=$1 AND method='auto' AND NOT (amazon_order_id = ANY($2::varchar[]))`, [o.order_id, m.amazonIds]);
 
       stats.refundEvents += await upsertEvents(client, m.refundEvents);
+      for (const ln of m.lines) await client.query(
+        `INSERT INTO finance.order_lines (order_id, order_line_id, sku, quantity, line_total, state) VALUES ($1,$2,$3,$4,$5,$6)
+         ON CONFLICT (order_line_id) DO UPDATE SET sku=EXCLUDED.sku, quantity=EXCLUDED.quantity, line_total=EXCLUDED.line_total, state=EXCLUDED.state`,
+        [o.order_id, ln.order_line_id, ln.sku, ln.quantity, ln.line_total, ln.state]);
 
       if (missing.has(o.order_id) && m.lineEvents.length) {
         await upsertEvents(client, m.lineEvents);
