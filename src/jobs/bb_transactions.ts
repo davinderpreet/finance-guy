@@ -67,6 +67,21 @@ export async function run(args: string[]) {
       token = r.next_page_token ?? undefined;
       if (token) await new Promise((res) => setTimeout(res, 3_500));   // stay under 20 calls/min
     } while (token);
+    // Commission true-up: Mirakl order lines give commission INCL. HST; P&L is pre-tax (HST is an ITC).
+    // Post the difference to Best Buy's own ex-tax COMMISSION_FEE (+ refunds) per order.
+    const trued = await pool.query(`
+      WITH t AS (SELECT order_id, sum(amount) fee, max(date_created) d FROM finance.bb_transactions
+                 WHERE order_id IS NOT NULL AND transaction_type IN ('COMMISSION_FEE','REFUND_COMMISSION_FEE') GROUP BY 1),
+      ours AS (SELECT order_id, sum(amount) amt FROM finance.cost_events
+               WHERE event_type IN ('commission','commission_refund') AND source <> 'bb_ledger' GROUP BY 1)
+      INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
+      SELECT t.order_id, t.d, 'commission', round(t.fee - coalesce(o.amt, 0), 2), false, 'bb_ledger', 'trueup',
+             'true-up to Best Buy ledger commission (ex-HST)'
+      FROM t LEFT JOIN ours o USING (order_id)
+      ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE SET amount = EXCLUDED.amount
+      WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount`);
+    console.log("commission true-ups", trued.rowCount);
+
     // IV01 accounting documents (payout statements, manual invoices with their descriptions).
     let offset = 0, docs = 0;
     for (;;) {
