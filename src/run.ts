@@ -5,6 +5,7 @@ const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void
   mirakl_sync: () => import("./jobs/mirakl_sync.js"),
   amazon_gmail: () => import("./jobs/amazon_gmail.js"),
   matcher: () => import("./jobs/matcher.js"),
+  stallion_sync: () => import("./jobs/stallion_sync.js"),
 };
 
 const [job, ...args] = process.argv.slice(2);

@@ -18,6 +18,7 @@ type Job = { name: string; everyMin: number; load: () => Promise<{ run: (args: s
 const JOBS: Job[] = [
   { name: "mirakl_sync", everyMin: 60, load: () => import("./jobs/mirakl_sync.js") },
   { name: "amazon_gmail", everyMin: 60, load: () => import("./jobs/amazon_gmail.js") },
+  { name: "stallion_sync", everyMin: 60, load: () => import("./jobs/stallion_sync.js") },
   { name: "matcher", everyMin: 60, load: () => import("./jobs/matcher.js") },
   // stallion_sync (180), uline_sync (1440) are added as each piece ships.
 ];
