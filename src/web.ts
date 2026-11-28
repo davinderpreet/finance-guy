@@ -7,6 +7,14 @@ import { db } from "./db.js";
 const ALLOWED = (process.env.GMAIL_ALLOWED_EMAIL ?? "davinderpreet3@gmail.com").toLowerCase();
 const SCOPE = "https://www.googleapis.com/auth/gmail.readonly";
 const states = new Map<string, number>();
+const clientId = () => (process.env.GMAIL_CLIENT_ID ?? "").trim();
+const clientSecret = () => (process.env.GMAIL_CLIENT_SECRET ?? "").trim();
+function idFingerprint() {
+  const id = clientId();
+  if (!id) return "missing";
+  const okShape = /^\d+-[a-z0-9]+\.apps\.googleusercontent\.com$/.test(id);
+  return `${id.slice(0, 17)}…${id.slice(-30)} (${id.length} chars${okShape ? ", looks valid" : ", ⚠ does NOT look like a Google client ID"})`;
+}
 
 function baseUrl() {
   const d = process.env.PUBLIC_URL ?? (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : "");
@@ -29,9 +37,9 @@ export function startWeb() {
 
       if (url.pathname === "/" || url.pathname === "/oauth/gmail") {
         const has = (await db().query("SELECT meta, updated_at FROM finance.app_secrets WHERE key='gmail_refresh_token'")).rows[0];
-        const ok = !!process.env.GMAIL_CLIENT_ID && !!process.env.GMAIL_CLIENT_SECRET;
+        const ok = !!clientId() && !!clientSecret();
         page(res, 200, "Finance Guy",
-          `<p>Gmail: <b>${has ? `connected as ${has.meta?.email} (${new Date(has.updated_at).toLocaleString("en-CA")})` : "not connected"}</b></p>` +
+          `<p style="color:#555;font-size:14px">Client ID in use: <code>${idFingerprint()}</code> · secret ${clientSecret() ? `set (${clientSecret().length} chars)` : "missing"}</p><p>Gmail: <b>${has ? `connected as ${has.meta?.email} (${new Date(has.updated_at).toLocaleString("en-CA")})` : "not connected"}</b></p>` +
           (ok ? `<p><a href="/oauth/gmail/start" style="display:inline-block;padding:10px 16px;background:#1a73e8;color:#fff;border-radius:6px;text-decoration:none">${has ? "Reconnect" : "Connect"} Gmail (read-only)</a></p>
                  <p style="color:#555">Sign in as <b>${ALLOWED}</b>. If Google says the app isn't verified, click <i>Advanced → Go to …</i> — it's your own app.</p>`
               : `<p>Set GMAIL_CLIENT_ID and GMAIL_CLIENT_SECRET in Railway first.</p>`));
@@ -42,7 +50,7 @@ export function startWeb() {
         const state = crypto.randomBytes(16).toString("hex");
         states.set(state, Date.now());
         const q = new URLSearchParams({
-          client_id: process.env.GMAIL_CLIENT_ID!, redirect_uri: redirectUri(), response_type: "code", scope: SCOPE,
+          client_id: clientId(), redirect_uri: redirectUri(), response_type: "code", scope: SCOPE,
           access_type: "offline", prompt: "consent", include_granted_scopes: "true", login_hint: ALLOWED, state,
         });
         res.writeHead(302, { Location: `https://accounts.google.com/o/oauth2/v2/auth?${q}` });
@@ -59,8 +67,8 @@ export function startWeb() {
         const tok = await fetch("https://oauth2.googleapis.com/token", {
           method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
           body: new URLSearchParams({
-            code: url.searchParams.get("code") ?? "", client_id: process.env.GMAIL_CLIENT_ID!,
-            client_secret: process.env.GMAIL_CLIENT_SECRET!, redirect_uri: redirectUri(), grant_type: "authorization_code",
+            code: url.searchParams.get("code") ?? "", client_id: clientId(),
+            client_secret: clientSecret(), redirect_uri: redirectUri(), grant_type: "authorization_code",
           }),
         }).then((r) => r.json() as Promise<any>);
         if (!tok.refresh_token) return page(res, 400, "Not connected", `<p>Google didn't return a refresh token (${tok.error ?? "unknown"}). <a href="/oauth/gmail">Try again</a></p>`);
