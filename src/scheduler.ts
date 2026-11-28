@@ -30,7 +30,9 @@ const boot = process.env.RUN_ON_BOOT?.trim();
 if (boot) {
   const [name, ...args] = boot.split(/\s+/);
   const job = JOBS.find((j) => j.name === name);
-  if (job) await (await job.load()).run(args).catch((e) => console.error("boot run failed:", e));
+  console.log(`boot run: ${boot}`);
+  if (job) await (await job.load()).run(args).then(() => console.log("boot run done")).catch((e) => console.error("boot run failed:", e));
+  else console.log(`boot run: unknown job ${name}`);
 }
 
 if (process.env.PAUSE_JOBS === "1") {
