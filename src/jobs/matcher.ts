@@ -104,6 +104,17 @@ export async function run(args: string[]) {
       FROM finance.amazon_refunds r JOIN finance.order_links l ON l.amazon_order_id = r.amazon_order_id AND l.status = 'confirmed'
       ON CONFLICT (order_id, event_type, source, source_ref) DO NOTHING`);
 
+    // Amazon shipped straight to the customer -> no label to buy. Post a $0 label so the order isn't flagged missing_label.
+    // Orders with no Stallion label and no direct-ship link stay missing_label (the occasional outside label) for the brief.
+    const directShip = await c.query(`
+      INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, source, source_ref, note)
+      SELECT DISTINCT ON (l.bb_order_id) l.bb_order_id, ao.order_date, 'label', 0, 'amazon_direct', l.amazon_order_id, 'shipped by Amazon to customer'
+      FROM finance.order_links l JOIN finance.amazon_orders ao ON ao.amazon_order_id = l.amazon_order_id
+      WHERE l.status = 'confirmed' AND ao.ships_to_warehouse IS FALSE
+        AND NOT EXISTS (SELECT 1 FROM finance.cost_events e WHERE e.order_id = l.bb_order_id AND e.event_type = 'label' AND e.source = 'stallion')
+      ORDER BY l.bb_order_id, ao.order_date
+      ON CONFLICT (order_id, event_type, source, source_ref) DO NOTHING`);
+
     const summary = (await c.query(`
       SELECT
         (SELECT count(*) FROM finance.order_links WHERE status='confirmed') AS confirmed,
@@ -114,7 +125,7 @@ export async function run(args: string[]) {
            AND NOT EXISTS (SELECT 1 FROM finance.amazon_orders ao WHERE ao.amazon_order_id = l.amazon_order_id)) AS links_waiting_for_email`)).rows[0];
 
     console.log("matcher", { nameCityLinks: nameCity.rowCount, titleSuggestions: title.rowCount,
-      costEventsWritten: cost.rowCount, refundEvents: refunds.rowCount, ...summary });
+      costEventsWritten: cost.rowCount, refundEvents: refunds.rowCount, amazonDirectShip: directShip.rowCount, ...summary });
 
     if (dry) await c.query("ROLLBACK"); else { await c.query("COMMIT"); await setCursor("matcher", new Date().toISOString()); }
   } catch (e) {
