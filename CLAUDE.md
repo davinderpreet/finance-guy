@@ -32,6 +32,9 @@ parsing PDFs/odd emails, Gmail API, Mirakl API, Stallion API v5.
   `-(total_charged / (1 + HST_RATE))` (HST_RATE=0.13, env `CLAIMS_ITC=true`; if false, post the full total).
 - Ad spend is NOT allocated to orders. It goes to `finance.monthly_costs` (category `ads`) → `v_monthly_pnl`.
 - Backfill window: 2026-01-01 → today.
+- Reporting lag (Davinder): any "last N days" P&L ends 2 days ago (skip today + yesterday) so Amazon orders, labels and links settle.
+- Product cost priority: confirmed Amazon link (actual) > finance.sku_landed_cost (Davinder's own-stock cost) > SKU avg Amazon cost (estimate).
+  Colour variants of the 10000mAh LCD bank are Amazon-bought; only Black (B09WHPDB6C, S851596) is own stock at 9.50.
 - Statuses excluded from P&L: CANCELED, REFUSED, WAITING_DEBIT_PAYMENT.
 - Read-only on Gmail except adding a label `ldas-pnl/processed` to parsed messages.
 
