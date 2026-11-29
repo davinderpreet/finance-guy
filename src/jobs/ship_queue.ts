@@ -90,7 +90,23 @@ async function markShipped(r: any) {
   }
 }
 
+/** OR21: accept every open line of an order that is WAITING_ACCEPTANCE. */
+async function acceptOrder(r: any, dry: boolean) {
+  const [o] = (await getOrders([r.order_id])) as any[];
+  if (!o) throw new Error(`Best Buy order ${r.order_id} not found`);
+  if (o.order_state !== "WAITING_ACCEPTANCE")
+    return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${o.order_state}, not waiting for acceptance` }));
+  const lines = (o.order_lines ?? []).filter((l: any) => l.order_line_state === "WAITING_ACCEPTANCE")
+    .map((l: any) => ({ id: l.order_line_id, accepted: true }));
+  if (!lines.length) return void (await upd(r.id, { status: "skipped", error: "no lines waiting for acceptance" }));
+  if (dry) return void console.log("ship_queue dry: would accept", r.order_id, lines);
+  await miraklSend("PUT", `/orders/${encodeURIComponent(r.order_id)}/accept`, { order_lines: lines });
+  await upd(r.id, { status: "accepted", error: null });
+  console.log(`ship_queue accepted ${r.order_id} (${lines.length} lines)`);
+}
+
 async function processOne(r: any, dry: boolean) {
+  if (r.action === "accept") return acceptOrder(r, dry);
   // Resume: label already bought, Best Buy not done yet.
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
 
