@@ -106,8 +106,10 @@ async function store(orders: MiraklOrder[], dry: boolean) {
            state=EXCLUDED.state, product_title=COALESCE(EXCLUDED.product_title, finance.order_lines.product_title)`,
         [o.order_id, ln.order_line_id, ln.sku, ln.quantity, ln.line_total, ln.state, ln.title]);
 
+      // Revenue + commission for EVERY order (2026-11-29 fix: new orders were only getting revenue when missing from
+      // public.order_items, so recent orders showed $0 revenue). Idempotent: source_ref = order_line_id = order_item_id.
+      if (m.lineEvents.length) await upsertEvents(client, m.lineEvents);
       if (missing.has(o.order_id) && m.lineEvents.length) {
-        await upsertEvents(client, m.lineEvents);
         // Supersede the order-total estimate written by the seed.
         await upsertEvents(client, [{ order_id: o.order_id, event_date: o.created_date, event_type: "revenue_item", amount: 0,
           source: "mirakl", source_ref: `${o.order_id}-total`, note: "superseded by Mirakl order lines" }]);

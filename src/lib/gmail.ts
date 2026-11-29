@@ -90,3 +90,30 @@ export function htmlToText(html: string): string {
     .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n)))
     .replace(/[ \t]+/g, " ").replace(/\n\s*\n\s*\n+/g, "\n\n").trim();
 }
+
+/** Build an RFC 2822 HTML message (UTF-8). Pure, unit-tested. */
+export function buildMime(to: string, subject: string, html: string): string {
+  const enc = (s: string) => `=?UTF-8?B?${Buffer.from(s, "utf8").toString("base64")}?=`;
+  return [
+    `To: ${to}`,
+    `Subject: ${enc(subject)}`,
+    "MIME-Version: 1.0",
+    'Content-Type: text/html; charset="UTF-8"',
+    "Content-Transfer-Encoding: base64",
+    "",
+    Buffer.from(html, "utf8").toString("base64").replace(/(.{76})/g, "$1\r\n"),
+  ].join("\r\n");
+}
+
+/** Create a Gmail DRAFT (never sends). Needs gmail.modify or gmail.compose scope. Returns the draft id. */
+export async function createDraft(to: string, subject: string, html: string): Promise<string> {
+  const raw = Buffer.from(buildMime(to, subject, html), "utf8").toString("base64url");
+  const res = await fetch("https://gmail.googleapis.com/gmail/v1/users/me/drafts", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ message: { raw } }),
+    signal: AbortSignal.timeout(60_000),
+  });
+  if (!res.ok) throw new Error(`Gmail drafts.create ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  return ((await res.json()) as any).id as string;
+}

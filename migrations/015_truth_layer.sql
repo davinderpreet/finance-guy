@@ -11,7 +11,8 @@ SELECT r.order_id, r.order_date, (r.order_date AT TIME ZONE 'America/Toronto')::
     WHEN r.fulfilment_route IN ('unfulfilled','pending') THEN 'excluded'
     WHEN r.has_estimates OR r.fulfilment_route LIKE 'flag_%'
       OR EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = r.order_id AND l.status = 'confirmed' AND l.issue = 'amazon_reused')
-      OR (r.fulfilment_route = 'refunded' AND r.product_cost < -0.01) THEN 'unresolved'
+      OR (r.fulfilment_route = 'refunded' AND r.product_cost < -0.01)
+      OR (r.revenue <= 0 AND r.fulfilment_route <> 'refunded') THEN 'unresolved'
     ELSE 'verified' END AS truth,
   CASE
     WHEN r.fulfilment_route = 'unfulfilled' THEN 'not shipped, not refunded'
@@ -19,6 +20,7 @@ SELECT r.order_id, r.order_date, (r.order_date AT TIME ZONE 'America/Toronto')::
     WHEN EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = r.order_id AND l.status = 'confirmed' AND l.issue = 'amazon_reused')
       THEN 'Amazon # used on several BB orders'
     WHEN r.fulfilment_route = 'refunded' AND r.product_cost < -0.01 THEN 'refunded, Amazon cost not recovered'
+    WHEN r.revenue <= 0 AND r.fulfilment_route <> 'refunded' THEN 'revenue not synced from Best Buy'
     WHEN r.fulfilment_route = 'flag_amazon_email_missing' THEN 'Amazon # typed, email missing'
     WHEN r.fulfilment_route = 'flag_label_no_amazon_no_cost' THEN 'label, no Amazon #, no landed cost'
     WHEN r.fulfilment_route = 'flag_label_but_amazon_to_customer' THEN 'Stallion label but Amazon shipped to customer'
