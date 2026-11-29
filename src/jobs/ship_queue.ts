@@ -134,6 +134,12 @@ async function processOne(r: any, dry: boolean) {
   }
 
   // ---- buy guards ----
+  // Not ready yet (just accepted / payment being debited): keep it pending and try again next minute, for up to 2 days.
+  if (["WAITING_ACCEPTANCE", "WAITING_DEBIT", "WAITING_DEBIT_PAYMENT", "STAGING"].includes(state)) {
+    if (Date.now() - new Date(r.created_at).getTime() > 48 * 3600_000)
+      return void (await upd(r.id, { status: "skipped", error: `still ${state} after 2 days` }));
+    return void (await upd(r.id, { error: `waiting: Best Buy order is ${state}` }));
+  }
   if (state !== "SHIPPING") return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
   const existing = await db().query(
     `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
