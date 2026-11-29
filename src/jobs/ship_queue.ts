@@ -121,6 +121,7 @@ async function processOne(r: any, dry: boolean) {
   if (state !== "SHIPPING") return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
   const existing = await db().query(
     `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
+       AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
      UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','shipped')`, [r.order_id, r.id]);
   if (existing.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
   if (dry) { console.log("ship_queue dry: would create shipment", JSON.stringify(shipment)); return; }
