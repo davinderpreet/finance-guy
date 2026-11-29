@@ -9,7 +9,9 @@ test("shipment follows Davinder's rules: 200 g, 6x4x6 in, insured, $79.99 declar
   const s = buildStallionShipment("269278645-A", to, [{ sku: "S858561", title: "Power Bank 40000mAh", quantity: 1 }], ret).shipments[0]!;
   assert.equal(s.return_address.city, "Brampton");
   assert.equal(s.to_address.email, "x@y.z");
-  assert.deepEqual(s.packages, [{ weight: 200, weight_unit: "g", length: 6, width: 4, height: 6, size_unit: "in" }]);
+  const { package_contents, ...dims } = s.packages[0]!;
+  assert.deepEqual(dims, { weight: 200, weight_unit: "g", length: 6, width: 4, height: 6, size_unit: "in" });
+  assert.equal(package_contents, "S858561 x1");
   assert.equal(s.insured, true);
   assert.equal(s.package_type, "Parcel");
   assert.equal(s.order_id, "269278645-A");
@@ -40,4 +42,14 @@ test("Best Buy carrier: registered code when known, else name + Stallion trackin
   assert.deepEqual(bbCarrier({ service: "x", carrier: "Intelcom", total: 6 }, "SE1", list), { carrier_code: "INTELCOM", tracking_number: "SE1" });
   assert.deepEqual(bbCarrier({ service: "x", service_name: "Whiz Delivery Standard", total: 6 }, "SW1", list),
     { carrier_name: "Whiz", carrier_url: "https://ship.stallion.ca/tracking/SW1", tracking_number: "SW1" });
+});
+
+import { colourOf, packDescription } from "../src/lib/shipping.js";
+test("colour goes first so the packing team picks the right variant", () => {
+  const t = "Power Bank Portable Charger 40000mAh,22.5W Fast Charging powerbank, Built-in 2 Output Cable, Charge 5 Devices, LCD Display for iPhone and Android Phones (Purple) - FREE SHIPPING";
+  assert.equal(colourOf(t), "PURPLE");
+  assert.match(packDescription({ sku: "S864661", title: t, quantity: 1 }), /^PURPLE \| S864661 \| Power Bank/);
+  assert.equal(colourOf("USB C Charger Block 2Pack 20W"), null);
+  assert.equal(colourOf("Laptop Bag (Grey, 15.6 inch) black zipper"), "GREY");
+  assert.equal(packDescription({ sku: "S820627", title: "USB C Charger Block 2Pack 20W", quantity: 2 }), "S820627 | USB C Charger Block 2Pack 20W");
 });

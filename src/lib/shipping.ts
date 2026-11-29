@@ -17,12 +17,33 @@ export interface ReturnAddress {
   postal_code: string; country_code: string; phone: string; email: string;
 }
 
+const COLOURS = ["rose gold", "space grey", "space gray", "navy blue", "sky blue", "light blue", "dark blue", "black", "white",
+  "purple", "pink", "blue", "green", "red", "grey", "gray", "silver", "gold", "beige", "brown", "orange", "yellow", "navy",
+  "teal", "khaki", "lavender", "mint", "cream", "clear", "transparent"];
+
+/** Colour named in a product title, preferring one in brackets ("... (Purple) - FREE SHIPPING"). */
+export function colourOf(title: string): string | null {
+  const t = title.toLowerCase();
+  const bracket = [...t.matchAll(/\(([^)]*)\)/g)].map((m) => m[1]!).join(" ");
+  for (const src of [bracket, t]) {
+    const hit = COLOURS.find((c) => new RegExp(`\\b${c}\\b`).test(src));
+    if (hit) return hit.toUpperCase();
+  }
+  return null;
+}
+
+/** Packing-team friendly description: COLOUR first, then SKU, then the short title (Davinder 2026-11-29). */
+export function packDescription(l: ShipLine): string {
+  const short = (l.title || "").replace(/\s*-\s*FREE SHIPPING\s*$/i, "").trim();
+  return [colourOf(short), l.sku, short].filter(Boolean).join(" | ").slice(0, 190);
+}
+
 /** Split the $79.99 declared value across the units so the parcel total never exceeds $79.99. */
 export function itemValues(lines: ShipLine[], total = DECLARED_VALUE) {
   const units = lines.reduce((s, l) => s + Math.max(1, l.quantity), 0) || 1;
   const per = Math.floor(Math.round(total * 100) / units) / 100;   // cents first: avoids 79.98 float drift
   return lines.map((l) => ({
-    title: (l.title || l.sku || "Item").slice(0, 190), sku: l.sku, quantity: Math.max(1, l.quantity),
+    title: packDescription(l) || l.sku || "Item", sku: l.sku, quantity: Math.max(1, l.quantity),
     value: per, currency: "CAD", country_of_origin: "CN",
   }));
 }
@@ -38,7 +59,7 @@ export function buildStallionShipment(orderId: string, to: ShipTo, lines: ShipLi
         country_code: (to.country_code || "CA").toUpperCase(), phone: to.phone || ret.phone, email: to.email || ret.email, is_residential: true,
       },
       return_address: { ...ret },
-      packages: [{ ...PARCEL }],
+      packages: [{ ...PARCEL, package_contents: lines.map((l) => `${colourOf(l.title) ?? ""} ${l.sku ?? ""} x${l.quantity}`.trim()).join(", ").slice(0, 190) }],
       package_type: "Parcel",
       insured: true,
       signature_confirmation: false,
