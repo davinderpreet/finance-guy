@@ -117,6 +117,15 @@ async function processOne(r: any, dry: boolean) {
   // Resume: label already bought, Best Buy not done yet.
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
 
+  // Cheap pre-check from the Best Buy order table: while payment/acceptance is pending, wait without calling Mirakl.
+  if (r.action === "buy") {
+    const pre = (await db().query(`SELECT status FROM public.orders WHERE order_id = $1`, [r.order_id])).rows[0]?.status;
+    if (["WAITING_ACCEPTANCE", "WAITING_DEBIT", "WAITING_DEBIT_PAYMENT", "STAGING"].includes(pre)) {
+      if (Date.now() - new Date(r.created_at).getTime() > 48 * 3600_000)
+        return void (await upd(r.id, { status: "skipped", error: `still ${pre} after 2 days` }));
+      return void (await upd(r.id, { error: `waiting: Best Buy order is ${pre}` }));
+    }
+  }
   const { state, to, lines } = await loadOrder(r.order_id);
   // Stallion splits services by shipment type: "regular" (Canada Post, Intelcom, Whiz...) and "courier" (UPS, GLS,
   // Purolator...). Quote both and take the cheapest overall; the buy creates the shipment with the winning type.
