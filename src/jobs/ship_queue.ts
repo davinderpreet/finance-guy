@@ -145,6 +145,8 @@ async function processOne(r: any, dry: boolean) {
   //  - every line is own stock (sku_landed_cost), or
   //  - an Amazon order is placed, linked (confirmed) and ships to the LDAS warehouse.
   //  Amazon-direct orders (Amazon ships to the customer) never get a Stallion label.
+  const hold = (await db().query(`SELECT kind, reason FROM finance.order_holds WHERE order_id = $1 AND released_at IS NULL`, [r.order_id])).rows[0];
+  if (hold?.kind === "hold") return void (await upd(r.id, { status: "blocked", error: `on hold: ${hold.reason ?? "held by Davinder"}` }));
   if (!r.override) {
     const gate = (await db().query(`
       SELECT
@@ -157,7 +159,7 @@ async function processOne(r: any, dry: boolean) {
       FROM finance.v_order_lines l WHERE l.order_id = $1`, [r.order_id])).rows[0] ?? {};
     const reason =
       Number(gate.direct) > 0 && Number(gate.to_warehouse) === 0 ? "Amazon ships this order directly to the customer: no Stallion label"
-      : gate.all_own_stock || Number(gate.to_warehouse) > 0 ? null
+      : (gate.all_own_stock && hold?.kind !== "amazon") || Number(gate.to_warehouse) > 0 ? null
       : Number(gate.links) > 0 ? "Amazon order is linked but not shipping to the warehouse"
       : "not own stock and no Amazon order placed/linked yet";
     if (reason) return void (await upd(r.id, { status: "blocked", error: reason }));
