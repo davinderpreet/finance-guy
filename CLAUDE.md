@@ -141,6 +141,7 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - quote = Stallion POST /rates for both types "regular" (Canada Post, Intelcom, Whiz) and "courier" (UPS, GLS...), cheapest overall (nothing created/paid). buy = POST /shipments -> GET /rates/{id} -> cheapest (<= max_total else
   needs_approval) -> POST /labels/{id} (Idempotency-Key ship-label-<order>) -> Best Buy OR23 tracking -> OR24 ship.
 - Guards: Best Buy state must be SHIPPING; never buy if the order already has a Stallion label. Address comes from Mirakl.
+  If the customer gave a PO Box, ship to "PO BOX n" only (Davinder 2026-11-29; rural B-numbers fail Canada Post).
 - Stallion token scopes needed: rates:read, shipments:write, labels:create (+ billing:read for stallion_sync).
 
 ## Build order

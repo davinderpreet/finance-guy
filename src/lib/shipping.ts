@@ -48,7 +48,17 @@ export function itemValues(lines: ShipLine[], total = DECLARED_VALUE) {
   }));
 }
 
+/** Davinder 2026-11-29: if the customer gave a PO Box, ship to the PO Box (rural "B32710 Hwy 12 PO Box 536" fails
+ *  Canada Post's house-number check). Returns the address unchanged when there is no PO Box. */
+export function poBoxAddress(to: ShipTo): ShipTo {
+  const all = [to.address1, to.address2].filter(Boolean).join(" ");
+  const m = all.match(/\b(?:P\.?\s*O\.?\s*BOX|POST\s+OFFICE\s+BOX|BOX)\s*#?\s*(\d+)\b/i);
+  if (!m || !/\bP\.?\s*O\.?\b|POST\s+OFFICE/i.test(all)) return to;
+  return { ...to, address1: `PO BOX ${m[1]}`, address2: null };
+}
+
 export function buildStallionShipment(orderId: string, to: ShipTo, lines: ShipLine[], ret: ReturnAddress, type = "courier") {
+  to = poBoxAddress(to);
   return {
     shipments: [{
       type,

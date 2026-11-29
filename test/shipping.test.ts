@@ -53,3 +53,12 @@ test("colour goes first so the packing team picks the right variant", () => {
   assert.equal(colourOf("Laptop Bag (Grey, 15.6 inch) black zipper"), "GREY");
   assert.equal(packDescription({ sku: "S820627", title: "USB C Charger Block 2Pack 20W", quantity: 2 }), "S820627 | USB C Charger Block 2Pack 20W");
 });
+
+import { poBoxAddress } from "../src/lib/shipping.js";
+test("PO Box given by the customer wins", () => {
+  const base = { name: "Mike Bishop", city: "Beaverton", province_code: "ON", postal_code: "L0K1A0", country_code: "CA" };
+  assert.deepEqual(poBoxAddress({ ...base, address1: "B32710 Hwy 12 PO Box 536" }), { ...base, address1: "PO BOX 536", address2: null });
+  assert.equal(poBoxAddress({ ...base, address1: "12 Main St", address2: "P.O. Box 77" }).address1, "PO BOX 77");
+  assert.equal(poBoxAddress({ ...base, address1: "20 Princeton Crt" }).address1, "20 Princeton Crt");
+  assert.equal(poBoxAddress({ ...base, address1: "45 Boxwood Rd" }).address1, "45 Boxwood Rd");
+});
