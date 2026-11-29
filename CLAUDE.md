@@ -42,6 +42,9 @@ parsing PDFs/odd emails, Gmail API, Mirakl API, Stallion API v5.
   Mixed orders (own-stock + Amazon lines): own-stock lines keep landed cost, Amazon order covers the rest.
   Amazon # reused: one Amazon order on several BB orders with fewer units than needed -> never split silently;
   links get `issue='amazon_reused'`, amazon_cost is_estimate=true (unresolved), listed in `finance.v_link_issues` for the brief.
+- Truth layer (Davinder 2026-11-29): report from `v_order_truth` / `v_daily_truth` / `v_monthly_truth`, window 2026-07-01 onward.
+  Every order is verified | unresolved (with reason) | excluded (unfulfilled, pending). Never mix unresolved into verified totals.
+  Monthly net = verified profit − ads − other BB fees − fixed costs (`finance.fixed_costs`, bb_share 0.80).
 - Statuses excluded from P&L: CANCELED, REFUSED, WAITING_DEBIT_PAYMENT.
 - Read-only on Gmail except adding a label `ldas-pnl/processed` to parsed messages.
 
