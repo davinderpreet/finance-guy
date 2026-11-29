@@ -44,7 +44,24 @@ async function loadOrder(orderId: string): Promise<{ state: string; to: ShipTo; 
  *  Stallion's /locations are Stallion's own drop-off branches, not our address. */
 async function returnAddress(): Promise<ReturnAddress> {
   const row = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'ship_return_address'`)).rows[0];
-  const r: ReturnAddress | null = row?.value ?? (process.env.SHIP_RETURN_JSON ? JSON.parse(process.env.SHIP_RETURN_JSON) : null);
+  let r: ReturnAddress | null = row?.value ?? (process.env.SHIP_RETURN_JSON ? JSON.parse(process.env.SHIP_RETURN_JSON) : null);
+  if (!r) {
+    // Davinder 2026-11-29: "usually it's the Stallion address" -> copy the return address the team's labels already
+    // use, from the most recent outbound Stallion shipment, and save it (visible + editable in app_settings).
+    const last = (await db().query(`SELECT stallion_shipment_id FROM finance.shipping_labels
+      WHERE NOT is_return AND stallion_shipment_id IS NOT NULL ORDER BY created_at DESC LIMIT 5`)).rows;
+    for (const l of last) {
+      const sh = (await stallionGet(`/shipments/${l.stallion_shipment_id}`))?.data ?? {};
+      const ra = sh.return_address ?? sh.from_address;
+      if (ra?.address1) {
+        r = { name: ra.name, company: ra.company ?? null, address1: ra.address1, address2: ra.address2 ?? null, city: ra.city,
+          province_code: ra.province_code, postal_code: ra.postal_code, country_code: ra.country_code ?? "CA", phone: ra.phone, email: ra.email };
+        await db().query(`INSERT INTO finance.app_settings (key, value, note) VALUES ('ship_return_address', $1, $2)
+          ON CONFLICT (key) DO NOTHING`, [JSON.stringify(r), `copied from Stallion shipment ${l.stallion_shipment_id} (${sh.return_address ? "return_address" : "from_address"})`]);
+        break;
+      }
+    }
+  }
   if (!r) throw new Error("LDAS return address not set (finance.app_settings key ship_return_address)");
   const missing = (["name", "address1", "city", "province_code", "postal_code", "country_code", "phone", "email"] as const).filter((k) => !r[k]);
   if (missing.length) throw new Error(`LDAS return address is missing ${missing.join(", ")}`);
