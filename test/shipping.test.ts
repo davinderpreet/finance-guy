@@ -2,10 +2,13 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildStallionShipment, pickCheapest, bbCarrier, itemValues } from "../src/lib/shipping.js";
 
+const ret = { name: "LDAS", address1: "1 Test St", city: "Brampton", province_code: "ON", postal_code: "L6Y0A1", country_code: "CA", phone: "9050000000", email: "x@y.z" };
 const to = { name: "Adrienne Milne", address1: "20 Princeton Crt", city: "Whitby", province_code: "on", postal_code: "l1m 2m3", country_code: "CA", phone: "289-892-5594" };
 
 test("shipment follows Davinder's rules: 200 g, 6x4x6 in, insured, $79.99 declared", () => {
-  const s = buildStallionShipment("269278645-A", to, [{ sku: "S858561", title: "Power Bank 40000mAh", quantity: 1 }]).shipments[0]!;
+  const s = buildStallionShipment("269278645-A", to, [{ sku: "S858561", title: "Power Bank 40000mAh", quantity: 1 }], ret).shipments[0]!;
+  assert.equal(s.return_address.city, "Brampton");
+  assert.equal(s.to_address.email, "x@y.z");
   assert.deepEqual(s.packages, [{ weight: 200, weight_unit: "g", length: 6, width: 4, height: 6, size_unit: "in" }]);
   assert.equal(s.insured, true);
   assert.equal(s.package_type, "Parcel");

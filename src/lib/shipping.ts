@@ -12,6 +12,10 @@ export interface ShipTo {
   postal_code: string; country_code: string; phone?: string | null; email?: string | null;
 }
 export interface ShipLine { sku: string | null; title: string; quantity: number }
+export interface ReturnAddress {
+  name: string; company?: string | null; address1: string; address2?: string | null; city: string; province_code: string;
+  postal_code: string; country_code: string; phone: string; email: string;
+}
 
 /** Split the $79.99 declared value across the units so the parcel total never exceeds $79.99. */
 export function itemValues(lines: ShipLine[], total = DECLARED_VALUE) {
@@ -23,7 +27,7 @@ export function itemValues(lines: ShipLine[], total = DECLARED_VALUE) {
   }));
 }
 
-export function buildStallionShipment(orderId: string, to: ShipTo, lines: ShipLine[], type = "courier") {
+export function buildStallionShipment(orderId: string, to: ShipTo, lines: ShipLine[], ret: ReturnAddress, type = "courier") {
   return {
     shipments: [{
       type,
@@ -31,8 +35,9 @@ export function buildStallionShipment(orderId: string, to: ShipTo, lines: ShipLi
       to_address: {
         name: to.name.slice(0, 60), address1: to.address1, address2: to.address2 || null, city: to.city,
         province_code: to.province_code.toUpperCase(), postal_code: to.postal_code.replace(/\s+/g, "").toUpperCase(),
-        country_code: (to.country_code || "CA").toUpperCase(), phone: to.phone || null, email: null, is_residential: true,
+        country_code: (to.country_code || "CA").toUpperCase(), phone: to.phone || ret.phone, email: to.email || ret.email, is_residential: true,
       },
+      return_address: { ...ret },
       packages: [{ ...PARCEL }],
       package_type: "Parcel",
       insured: true,

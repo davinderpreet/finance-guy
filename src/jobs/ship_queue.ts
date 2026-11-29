@@ -7,7 +7,7 @@
 import { db } from "../db.js";
 import { stallionSend, stallionGet, stallionConfigured } from "../lib/stallion.js";
 import { getOrders, miraklGet, miraklSend } from "../lib/mirakl.js";
-import { buildStallionShipment, pickCheapest, bbCarrier, type Rate, type ShipTo, type ShipLine } from "../lib/shipping.js";
+import { buildStallionShipment, pickCheapest, bbCarrier, type Rate, type ShipTo, type ShipLine, type ReturnAddress } from "../lib/shipping.js";
 
 const upd = (id: number, f: Record<string, unknown>) => {
   const keys = Object.keys(f);
@@ -29,6 +29,7 @@ async function loadOrder(orderId: string): Promise<{ state: string; to: ShipTo; 
     name, address1: a.street_1, address2: a.street_2 ?? null, city: a.city,
     province_code: a.state ?? a.state_code ?? "", postal_code: a.zip_code ?? "", country_code: a.country_iso_code ?? (a.country === "Canada" ? "CA" : a.country ?? "CA"),
     phone: a.phone ?? a.phone_secondary ?? null,
+    email: o.customer_notification_email ?? o.customer?.email ?? null,   // Best Buy's masked relay address
   };
   for (const [k, v] of Object.entries({ name: to.name, address1: to.address1, city: to.city, province: to.province_code, postal: to.postal_code }))
     if (!v) throw new Error(`Best Buy order ${orderId} is missing shipping ${k}`);
@@ -37,6 +38,26 @@ async function loadOrder(orderId: string): Promise<{ state: string; to: ShipTo; 
     .map((l: any) => ({ sku: l.offer_sku ?? null, title: l.product_title ?? l.offer_sku ?? "Item", quantity: Number(l.quantity ?? 1) }));
   if (!lines.length) throw new Error(`Best Buy order ${orderId} has no open lines`);
   return { state: o.order_state, to, lines };
+}
+
+/** LDAS return address: SHIP_RETURN_JSON env override, else the default ship-from location saved in Stallion. */
+let returnCache: ReturnAddress | null = null;
+async function returnAddress(): Promise<ReturnAddress> {
+  if (returnCache) return returnCache;
+  if (process.env.SHIP_RETURN_JSON) return (returnCache = JSON.parse(process.env.SHIP_RETURN_JSON));
+  const raw = await stallionGet("/locations");
+  const list: any[] = Array.isArray(raw?.data) ? raw.data : raw?.data?.locations ?? raw?.locations ?? [];
+  const loc = list.find((l) => l.is_default || l.default || l.primary) ?? list[0];
+  const a = loc?.address ?? loc ?? {};
+  const r: ReturnAddress = {
+    name: a.name ?? loc?.name ?? "LDAS Electronics", company: a.company ?? "LDAS Electronics",
+    address1: a.address1 ?? a.address_1 ?? a.street1, address2: a.address2 ?? null, city: a.city,
+    province_code: a.province_code ?? a.province ?? a.state, postal_code: a.postal_code ?? a.postal ?? a.zip,
+    country_code: a.country_code ?? "CA", phone: a.phone ?? loc?.phone, email: a.email ?? loc?.email,
+  };
+  const missing = Object.entries(r).filter(([k, v]) => !v && !["company", "address2"].includes(k)).map(([k]) => k);
+  if (missing.length) throw new Error(`Stallion location is missing ${missing.join(", ")} for the return address. Raw: ${JSON.stringify(raw).slice(0, 600)}`);
+  return (returnCache = r);
 }
 
 let carriersCache: { code: string; label: string }[] | null = null;
@@ -66,7 +87,7 @@ async function processOne(r: any, dry: boolean) {
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
 
   const { state, to, lines } = await loadOrder(r.order_id);
-  const shipment = buildStallionShipment(r.order_id, to, lines, process.env.STALLION_SHIP_TYPE ?? "courier");
+  const shipment = buildStallionShipment(r.order_id, to, lines, await returnAddress(), process.env.STALLION_SHIP_TYPE ?? "courier");
 
   if (r.action === "quote") {
     const rates = ratesOf(await stallionSend("POST", "/rates", shipment.shipments[0]));
