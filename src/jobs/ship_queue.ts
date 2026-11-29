@@ -201,13 +201,26 @@ async function processOne(r: any, dry: boolean) {
  *  Toggle: finance.app_settings key 'auto_accept' = true/false. */
 async function queueAutoAccepts() {
   const on = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'auto_accept'`)).rows[0]?.value;
-  if (on !== true) return;
-  const page = await miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 });
-  for (const o of (page.orders ?? []) as any[]) {
+  if (on !== true && on !== "true") return;
+  // Two sources so one failing can't stop acceptance: Best Buy API (OR11) + the Best Buy order table (public.orders).
+  const ids = new Set<string>();
+  const errors: string[] = [];
+  try {
+    const page = await miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 });
+    for (const o of (page.orders ?? []) as any[]) ids.add(o.order_id);
+  } catch (e: any) { errors.push(`OR11: ${String(e?.message ?? e).slice(0, 200)}`); }
+  try {
+    const rows = (await db().query(`SELECT order_id FROM public.orders WHERE status = 'WAITING_ACCEPTANCE' AND order_date > now() - interval '3 days'`)).rows;
+    for (const r of rows) ids.add(r.order_id);
+  } catch (e: any) { errors.push(`public.orders: ${String(e?.message ?? e).slice(0, 200)}`); }
+  for (const id of ids) {
     await db().query(`INSERT INTO finance.ship_requests (order_id, action, requested_by)
       SELECT $1, 'accept', 'auto' WHERE NOT EXISTS (SELECT 1 FROM finance.ship_requests
-        WHERE order_id = $1 AND action = 'accept' AND (status IN ('pending','accepted') OR created_at > now() - interval '10 minutes'))`, [o.order_id]);
+        WHERE order_id = $1 AND action = 'accept' AND (status IN ('pending','accepted') OR created_at > now() - interval '10 minutes'))`, [id]);
   }
+  await db().query(`INSERT INTO finance.sync_state (source, cursor, last_run, last_error) VALUES ('auto_accept', $1, now(), $2)
+    ON CONFLICT (source) DO UPDATE SET cursor = EXCLUDED.cursor, last_run = now(), last_error = EXCLUDED.last_error`,
+    [`seen ${ids.size}`, errors.join(" | ") || null]);
 }
 
 export async function run(args: string[]) {
