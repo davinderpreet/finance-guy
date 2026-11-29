@@ -202,13 +202,10 @@ async function processOne(r: any, dry: boolean) {
 async function queueAutoAccepts() {
   const on = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'auto_accept'`)).rows[0]?.value;
   if (on !== true && on !== "true") return;
-  // Two sources so one failing can't stop acceptance: Best Buy API (OR11) + the Best Buy order table (public.orders).
+  // Source: the Best Buy order table (public.orders), synced within ~1 minute of a new order. No Mirakl OR11 call here:
+  // its 429 back-off (minutes) froze the every-minute queue on 2026-11-29. Mirakl OR21 still checks the real state.
   const ids = new Set<string>();
   const errors: string[] = [];
-  try {
-    const page = await miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 });
-    for (const o of (page.orders ?? []) as any[]) ids.add(o.order_id);
-  } catch (e: any) { errors.push(`OR11: ${String(e?.message ?? e).slice(0, 200)}`); }
   try {
     const rows = (await db().query(`SELECT order_id FROM public.orders WHERE status = 'WAITING_ACCEPTANCE' AND order_date > now() - interval '3 days'`)).rows;
     for (const r of rows) ids.add(r.order_id);
