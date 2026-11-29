@@ -143,6 +143,9 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - Guards: Best Buy state must be SHIPPING; never buy if the order already has a Stallion label. Address comes from Mirakl.
   If the customer gave a PO Box, ship to "PO BOX n" only (Davinder 2026-11-29; rural B-numbers fail Canada Post).
 - Stallion token scopes needed: rates:read, shipments:write, labels:create (+ billing:read for stallion_sync).
+- Ship gate (Davinder 2026-11-29): buy only if every line is own stock (sku_landed_cost) OR a confirmed Amazon link ships to
+  the warehouse. Amazon-direct orders never get a Stallion label. Otherwise status 'blocked'. `override=true` forces one order.
+- Auto-accept: every minute, all Best Buy orders WAITING_ACCEPTANCE get an 'accept' request (OR21). Toggle app_settings 'auto_accept'.
 
 ## Build order
 1. mirakl_sync (refs, missing lines, refunds) → 2. amazon_gmail + backfill → 3. matcher → 4. stallion_sync →

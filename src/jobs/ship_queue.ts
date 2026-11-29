@@ -140,6 +140,28 @@ async function processOne(r: any, dry: boolean) {
        AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
      UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','shipped')`, [r.order_id, r.id]);
   if (existing.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
+
+  // Davinder 2026-11-29: no label / no "shipped" until we actually have the goods:
+  //  - every line is own stock (sku_landed_cost), or
+  //  - an Amazon order is placed, linked (confirmed) and ships to the LDAS warehouse.
+  //  Amazon-direct orders (Amazon ships to the customer) never get a Stallion label.
+  if (!r.override) {
+    const gate = (await db().query(`
+      SELECT
+        bool_and(EXISTS (SELECT 1 FROM finance.sku_landed_cost c WHERE c.sku = l.sku)) AS all_own_stock,
+        (SELECT count(*) FROM finance.order_links k WHERE k.bb_order_id = $1 AND k.status = 'confirmed') AS links,
+        (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
+          WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS TRUE) AS to_warehouse,
+        (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
+          WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS FALSE) AS direct
+      FROM finance.v_order_lines l WHERE l.order_id = $1`, [r.order_id])).rows[0] ?? {};
+    const reason =
+      Number(gate.direct) > 0 && Number(gate.to_warehouse) === 0 ? "Amazon ships this order directly to the customer: no Stallion label"
+      : gate.all_own_stock || Number(gate.to_warehouse) > 0 ? null
+      : Number(gate.links) > 0 ? "Amazon order is linked but not shipping to the warehouse"
+      : "not own stock and no Amazon order placed/linked yet";
+    if (reason) return void (await upd(r.id, { status: "blocked", error: reason }));
+  }
   if (dry) { console.log("ship_queue dry: would create shipment", JSON.stringify(shipment)); return; }
 
   // ---- create shipment (unpaid), re-quote on it, buy the cheapest ----
@@ -167,8 +189,22 @@ async function processOne(r: any, dry: boolean) {
   await markShipped({ ...r, status: "label_bought", tracking_number: tracking, service: pick.service, service_name: pick.service_name, carrier: pick.carrier, total: pick.total });
 }
 
+/** Auto-accept (Davinder 2026-11-29): every order WAITING_ACCEPTANCE on Best Buy gets an 'accept' request.
+ *  Toggle: finance.app_settings key 'auto_accept' = true/false. */
+async function queueAutoAccepts() {
+  const on = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'auto_accept'`)).rows[0]?.value;
+  if (on !== true) return;
+  const page = await miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 });
+  for (const o of (page.orders ?? []) as any[]) {
+    await db().query(`INSERT INTO finance.ship_requests (order_id, action, requested_by)
+      SELECT $1, 'accept', 'auto' WHERE NOT EXISTS (SELECT 1 FROM finance.ship_requests
+        WHERE order_id = $1 AND action = 'accept' AND (status IN ('pending','accepted') OR created_at > now() - interval '10 minutes'))`, [o.order_id]);
+  }
+}
+
 export async function run(args: string[]) {
   const dry = args.includes("--dry");
+  try { await queueAutoAccepts(); } catch (e: any) { console.error(`ship_queue auto-accept failed: ${e?.message ?? e}`); }
   if (!stallionConfigured()) { console.log("ship_queue: STALLION_API_TOKEN not set"); return; }
   const rows = (await db().query(`SELECT * FROM finance.ship_requests WHERE status IN ('pending','label_bought') ORDER BY id LIMIT 20`)).rows;
   for (const r of rows) {
