@@ -40,24 +40,15 @@ async function loadOrder(orderId: string): Promise<{ state: string; to: ShipTo; 
   return { state: o.order_state, to, lines };
 }
 
-/** LDAS return address: SHIP_RETURN_JSON env override, else the default ship-from location saved in Stallion. */
-let returnCache: ReturnAddress | null = null;
+/** LDAS return address: finance.app_settings 'ship_return_address' (JSON), or SHIP_RETURN_JSON env. Never guessed:
+ *  Stallion's /locations are Stallion's own drop-off branches, not our address. */
 async function returnAddress(): Promise<ReturnAddress> {
-  if (returnCache) return returnCache;
-  if (process.env.SHIP_RETURN_JSON) return (returnCache = JSON.parse(process.env.SHIP_RETURN_JSON));
-  const raw = await stallionGet("/locations");
-  const list: any[] = Array.isArray(raw?.data) ? raw.data : raw?.data?.locations ?? raw?.locations ?? [];
-  const loc = list.find((l) => l.is_default || l.default || l.primary) ?? list[0];
-  const a = loc?.address ?? loc ?? {};
-  const r: ReturnAddress = {
-    name: a.name ?? loc?.name ?? "LDAS Electronics", company: a.company ?? "LDAS Electronics",
-    address1: a.address1 ?? a.address_1 ?? a.street1, address2: a.address2 ?? null, city: a.city,
-    province_code: a.province_code ?? a.province ?? a.state, postal_code: a.postal_code ?? a.postal ?? a.zip,
-    country_code: a.country_code ?? "CA", phone: a.phone ?? loc?.phone, email: a.email ?? loc?.email,
-  };
-  const missing = Object.entries(r).filter(([k, v]) => !v && !["company", "address2"].includes(k)).map(([k]) => k);
-  if (missing.length) throw new Error(`Stallion location is missing ${missing.join(", ")} for the return address. Raw: ${JSON.stringify(raw).slice(0, 600)}`);
-  return (returnCache = r);
+  const row = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'ship_return_address'`)).rows[0];
+  const r: ReturnAddress | null = row?.value ?? (process.env.SHIP_RETURN_JSON ? JSON.parse(process.env.SHIP_RETURN_JSON) : null);
+  if (!r) throw new Error("LDAS return address not set (finance.app_settings key ship_return_address)");
+  const missing = (["name", "address1", "city", "province_code", "postal_code", "country_code", "phone", "email"] as const).filter((k) => !r[k]);
+  if (missing.length) throw new Error(`LDAS return address is missing ${missing.join(", ")}`);
+  return r;
 }
 
 let carriersCache: { code: string; label: string }[] | null = null;
