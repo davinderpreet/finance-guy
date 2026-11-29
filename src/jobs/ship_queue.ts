@@ -95,14 +95,25 @@ async function processOne(r: any, dry: boolean) {
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
 
   const { state, to, lines } = await loadOrder(r.order_id);
-  const shipment = buildStallionShipment(r.order_id, to, lines, await returnAddress(), process.env.STALLION_SHIP_TYPE ?? "courier");
+  // Stallion splits services by shipment type: "regular" (Canada Post, Intelcom, Whiz...) and "courier" (UPS, GLS,
+  // Purolator...). Quote both and take the cheapest overall; the buy creates the shipment with the winning type.
+  const ret = await returnAddress();
+  const types = (process.env.STALLION_SHIP_TYPES ?? "regular,courier").split(",").map((t) => t.trim()).filter(Boolean);
+  const quoted: (Rate & { type: string })[] = [];
+  const typeErrors: string[] = [];
+  for (const t of types) {
+    try {
+      const body = buildStallionShipment(r.order_id, to, lines, ret, t).shipments[0];
+      quoted.push(...ratesOf(await stallionSend("POST", "/rates", body)).map((x) => ({ ...x, type: t })));
+    } catch (e: any) { typeErrors.push(`${t}: ${String(e?.message ?? e).slice(0, 200)}`); }
+  }
+  const best = pickCheapest(quoted) as (Rate & { type: string }) | null;
+  if (!best) throw new Error(`no trackable rates returned. ${typeErrors.join(" | ")}`);
+  const shipment = buildStallionShipment(r.order_id, to, lines, ret, best.type);
 
   if (r.action === "quote") {
-    const rates = ratesOf(await stallionSend("POST", "/rates", shipment.shipments[0]));
-    const best = pickCheapest(rates);
-    if (!best) throw new Error("no trackable rates returned");
-    await upd(r.id, { status: "quoted", rates, service: best.service, service_name: best.service_name ?? null, carrier: best.carrier ?? null, total: best.total, error: null });
-    console.log(`ship_queue quote ${r.order_id}: ${best.service_name ?? best.service} $${best.total} (${rates.length} rates)`);
+    await upd(r.id, { status: "quoted", rates: quoted, service: best.service, service_name: best.service_name ?? null, carrier: best.carrier ?? null, total: best.total, error: typeErrors.join(" | ") || null });
+    console.log(`ship_queue quote ${r.order_id}: ${best.service_name ?? best.service} $${best.total} (${quoted.length} rates, ${best.type})`);
     return;
   }
 
@@ -124,19 +135,19 @@ async function processOne(r: any, dry: boolean) {
     await upd(r.id, { stallion_shipment_id: sid });
   }
   const rates = ratesOf(await stallionGet(`/rates/${sid}`));
-  const best = pickCheapest(rates);
-  if (!best) throw new Error("no trackable rates returned");
-  await upd(r.id, { rates, service: best.service, service_name: best.service_name ?? null, carrier: best.carrier ?? null, total: best.total });
-  if (best.total > Number(r.max_total))
-    return void (await upd(r.id, { status: "needs_approval", error: `cheapest is $${best.total}, above the $${r.max_total} limit` }));
+  const pick = rates.find((x) => x.service === best.service) ?? pickCheapest(rates);
+  if (!pick) throw new Error("no trackable rates returned for the created shipment");
+  await upd(r.id, { rates, service: pick.service, service_name: pick.service_name ?? null, carrier: pick.carrier ?? null, total: pick.total });
+  if (pick.total > Number(r.max_total))
+    return void (await upd(r.id, { status: "needs_approval", error: `cheapest is $${pick.total}, above the $${r.max_total} limit` }));
 
-  const label = (await stallionSend("POST", `/labels/${sid}`, { service: best.service, label_format: "pdf" }, `ship-label-${r.order_id}`))?.data ?? {};
+  const label = (await stallionSend("POST", `/labels/${sid}`, { service: pick.service, label_format: "pdf" }, `ship-label-${r.order_id}`))?.data ?? {};
   const tracking = label.tracking_number ?? label.tracking_code;
   if (!tracking) throw new Error(`label bought but no tracking number returned: ${JSON.stringify(label).slice(0, 300)}`);
-  await upd(r.id, { status: "label_bought", tracking_number: tracking, label_url: label.label_url ?? null, total: Number(label.rate?.total ?? best.total), error: null });
-  console.log(`ship_queue bought ${r.order_id}: ${best.service_name ?? best.service} $${label.rate?.total ?? best.total} ${tracking}`);
+  await upd(r.id, { status: "label_bought", tracking_number: tracking, label_url: label.label_url ?? null, total: Number(label.rate?.total ?? pick.total), error: null });
+  console.log(`ship_queue bought ${r.order_id}: ${pick.service_name ?? pick.service} $${label.rate?.total ?? pick.total} ${tracking}`);
 
-  await markShipped({ ...r, status: "label_bought", tracking_number: tracking, service: best.service, service_name: best.service_name, carrier: best.carrier, total: best.total });
+  await markShipped({ ...r, status: "label_bought", tracking_number: tracking, service: pick.service, service_name: pick.service_name, carrier: pick.carrier, total: pick.total });
 }
 
 export async function run(args: string[]) {

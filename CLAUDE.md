@@ -137,7 +137,7 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 ### 9. ship_queue (every minute) — Davinder 2026-11-29
 - Insert into `finance.ship_requests` (order_id, action 'quote'|'buy', max_total default $15). Worker processes within a minute.
 - Rules: every parcel 200 g, 6x4x6 in, Parcel, Stallion protection on, declared value $79.99 (protection $0.59), cheapest trackable label.
-- quote = Stallion POST /rates (nothing created/paid). buy = POST /shipments -> GET /rates/{id} -> cheapest (<= max_total else
+- quote = Stallion POST /rates for both types "regular" (Canada Post, Intelcom, Whiz) and "courier" (UPS, GLS...), cheapest overall (nothing created/paid). buy = POST /shipments -> GET /rates/{id} -> cheapest (<= max_total else
   needs_approval) -> POST /labels/{id} (Idempotency-Key ship-label-<order>) -> Best Buy OR23 tracking -> OR24 ship.
 - Guards: Best Buy state must be SHIPPING; never buy if the order already has a Stallion label. Address comes from Mirakl.
 - Stallion token scopes needed: rates:read, shipments:write, labels:create (+ billing:read for stallion_sync).
