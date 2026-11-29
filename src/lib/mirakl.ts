@@ -73,6 +73,21 @@ export async function miraklGet(path: string, params: Record<string, string | nu
   }
 }
 
+/** PUT/POST to Mirakl (OR23 tracking, OR24 ship). Returns parsed JSON or {} for 204. */
+export async function miraklSend(method: "PUT" | "POST", path: string, body?: unknown): Promise<any> {
+  const { base, key } = miraklConfig();
+  const res = await fetch(`${base}/api${path}`, {
+    method,
+    headers: { Authorization: key, Accept: "application/json", "Content-Type": "application/json" },
+    body: body === undefined ? "" : JSON.stringify(body),   // OR24 requires Content-Length: 0
+    signal: AbortSignal.timeout(60_000),
+  });
+  const text = await res.text();
+  console.log(`mirakl ${method} ${path} -> ${res.status}`);
+  if (!res.ok) throw new Error(`Mirakl ${method} ${path} ${res.status}: ${text.slice(0, 400)}`);
+  return text ? JSON.parse(text) : {};
+}
+
 /** Yields orders updated in [from, to), 100 per page. */
 export async function* listOrdersUpdated(from: string, to?: string): AsyncGenerator<MiraklOrder> {
   let offset = 0;

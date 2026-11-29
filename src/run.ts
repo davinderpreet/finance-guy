@@ -11,6 +11,7 @@ const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void
   stock_cost: () => import("./jobs/stock_cost.js"),
   bb_transactions: () => import("./jobs/bb_transactions.js"),
   daily_brief: () => import("./jobs/daily_brief.js"),
+  ship_queue: () => import("./jobs/ship_queue.js"),
 };
 
 const [job, ...args] = process.argv.slice(2);

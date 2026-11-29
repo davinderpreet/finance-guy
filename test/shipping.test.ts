@@ -1,0 +1,40 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildStallionShipment, pickCheapest, bbCarrier, itemValues } from "../src/lib/shipping.js";
+
+const to = { name: "Adrienne Milne", address1: "20 Princeton Crt", city: "Whitby", province_code: "on", postal_code: "l1m 2m3", country_code: "CA", phone: "289-892-5594" };
+
+test("shipment follows Davinder's rules: 200 g, 6x4x6 in, insured, $79.99 declared", () => {
+  const s = buildStallionShipment("269278645-A", to, [{ sku: "S858561", title: "Power Bank 40000mAh", quantity: 1 }]).shipments[0]!;
+  assert.deepEqual(s.packages, [{ weight: 200, weight_unit: "g", length: 6, width: 4, height: 6, size_unit: "in" }]);
+  assert.equal(s.insured, true);
+  assert.equal(s.package_type, "Parcel");
+  assert.equal(s.order_id, "269278645-A");
+  assert.equal(s.to_address.postal_code, "L1M2M3");
+  assert.equal(s.to_address.province_code, "ON");
+  assert.equal(s.items[0]!.value, 79.99);
+});
+
+test("declared value never exceeds $79.99 across units", () => {
+  const v = itemValues([{ sku: "A", title: "a", quantity: 2 }, { sku: "B", title: "b", quantity: 1 }]);
+  const total = v.reduce((s, i) => s + i.value * i.quantity, 0);
+  assert.ok(total <= 79.99 && total > 79.9, String(total));
+});
+
+test("cheapest trackable rate, ties to faster", () => {
+  const r = pickCheapest([
+    { service: "intelcom", total: 6.96, estimated_delivery_days: "2-3" },
+    { service: "whiz", total: 6.71, estimated_delivery_days: "2-5" },
+    { service: "cheap_untracked", total: 3, trackable: false },
+    { service: "whiz_next", total: 6.71, estimated_delivery_days: "1" },
+  ]);
+  assert.equal(r!.service, "whiz_next");
+  assert.equal(pickCheapest([]), null);
+});
+
+test("Best Buy carrier: registered code when known, else name + Stallion tracking URL", () => {
+  const list = [{ code: "INTELCOM", label: "Intelcom" }, { code: "CPC", label: "Canada Post" }];
+  assert.deepEqual(bbCarrier({ service: "x", carrier: "Intelcom", total: 6 }, "SE1", list), { carrier_code: "INTELCOM", tracking_number: "SE1" });
+  assert.deepEqual(bbCarrier({ service: "x", service_name: "Whiz Delivery Standard", total: 6 }, "SW1", list),
+    { carrier_name: "Whiz", carrier_url: "https://ship.stallion.ca/tracking/SW1", tracking_number: "SW1" });
+});

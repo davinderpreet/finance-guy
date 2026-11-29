@@ -22,6 +22,28 @@ export async function stallionGet(path: string, params: Record<string, string | 
   }
 }
 
+/** POST/PUT to Stallion with an Idempotency-Key (safe to retry: the same key never buys twice). */
+export async function stallionSend(method: "POST" | "PUT", path: string, body: unknown, idempotencyKey?: string): Promise<any> {
+  for (let attempt = 1; ; attempt++) {
+    const res = await fetch(`${BASE}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${process.env.STALLION_API_TOKEN!.trim()}`, Accept: "application/json", "Content-Type": "application/json",
+        ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      },
+      body: JSON.stringify(body ?? {}),
+      signal: AbortSignal.timeout(90_000),
+    });
+    if ((res.status === 429 || res.status >= 500) && attempt <= 3 && idempotencyKey) {
+      await new Promise((r) => setTimeout(r, Math.min(Number(res.headers.get("retry-after") ?? 5 * attempt), 60) * 1000));
+      continue;
+    }
+    const text = await res.text();
+    if (!res.ok) throw new Error(`Stallion ${method} ${path} ${res.status}: ${text.slice(0, 400)}`);
+    return text ? JSON.parse(text) : {};
+  }
+}
+
 /** Pages through a list endpoint (newest first as returned) until stop() says so. */
 export async function* stallionList(path: string, extra: Record<string, string | number> = {}, maxPages = 2000): AsyncGenerator<any> {
   for (let page = 1; page <= maxPages; page++) {

@@ -69,6 +69,9 @@ const main = lane(JOBS.filter((j) => !SLOW.has(j.name)));
 const slow = lane(JOBS.filter((j) => SLOW.has(j.name)));
 void main(); void slow();
 setInterval(() => { void main(); void slow(); }, 60 * 60_000);
+// Ship queue: every minute (cheap when empty). Only processes rows someone inserted into finance.ship_requests.
+const ship: Job = { name: "ship_queue", everyMin: 1, load: () => import("./jobs/ship_queue.js") };
+setInterval(() => { void tick(ship); }, 60_000);
 }
 
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
