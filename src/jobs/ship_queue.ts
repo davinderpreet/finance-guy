@@ -236,9 +236,11 @@ async function queueAutoAccepts() {
     for (const r of rows) { ids.add(r.order_id); table++; }
   } catch (e: any) { errors.push(`public.orders: ${String(e?.message ?? e).slice(0, 150)}`); }
   for (const id of ids) {
+    // $1::varchar in both places: an untyped $1 here raised "inconsistent types deduced for parameter $1" whenever an
+    // order was actually waiting, so auto-accept silently never queued anything (bug found 2026-11-29 21:13).
     await db().query(`INSERT INTO finance.ship_requests (order_id, action, requested_by)
-      SELECT $1, 'accept', 'auto' WHERE NOT EXISTS (SELECT 1 FROM finance.ship_requests
-        WHERE order_id = $1 AND action = 'accept' AND (status IN ('pending','accepted') OR created_at > now() - interval '10 minutes'))`, [id]);
+      SELECT $1::varchar, 'accept', 'auto' WHERE NOT EXISTS (SELECT 1 FROM finance.ship_requests
+        WHERE order_id = $1::varchar AND action = 'accept' AND (status IN ('pending','accepted') OR created_at > now() - interval '10 minutes'))`, [id]);
   }
   await db().query(`INSERT INTO finance.sync_state (source, cursor, last_run, last_error) VALUES ('auto_accept', $1, now(), $2)
     ON CONFLICT (source) DO UPDATE SET cursor = EXCLUDED.cursor, last_run = now(), last_error = EXCLUDED.last_error`,
@@ -247,7 +249,12 @@ async function queueAutoAccepts() {
 
 export async function run(args: string[]) {
   const dry = args.includes("--dry");
-  try { await queueAutoAccepts(); } catch (e: any) { console.error(`ship_queue auto-accept failed: ${e?.message ?? e}`); }
+  try { await queueAutoAccepts(); } catch (e: any) {
+    const msg = String(e?.message ?? e);
+    console.error(`ship_queue auto-accept failed: ${msg}`);
+    await db().query(`INSERT INTO finance.sync_state (source, cursor, last_run, last_error) VALUES ('auto_accept', 'error', now(), $1)
+      ON CONFLICT (source) DO UPDATE SET last_run = now(), last_error = EXCLUDED.last_error`, [msg]).catch(() => {});
+  }
   if (!stallionConfigured()) { console.log("ship_queue: STALLION_API_TOKEN not set"); return; }
   const rows = (await db().query(`SELECT * FROM finance.ship_requests WHERE status IN ('pending','label_bought') ORDER BY id LIMIT 20`)).rows;
   for (const r of rows) {
