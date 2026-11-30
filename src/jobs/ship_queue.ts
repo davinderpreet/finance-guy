@@ -9,6 +9,10 @@ import { stallionSend, stallionGet, stallionConfigured } from "../lib/stallion.j
 import { getOrders, miraklGet, miraklSend } from "../lib/mirakl.js";
 import { buildStallionShipment, pickCheapest, bbCarrier, type Rate, type ShipTo, type ShipLine, type ReturnAddress } from "../lib/shipping.js";
 
+/** Never let one slow Best Buy / Stallion reply hold the queue: give up after ms and retry next minute. */
+const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
+  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`TRANSIENT: ${what} took > ${ms / 1000}s`)), ms))]);
+
 const upd = (id: number, f: Record<string, unknown>) => {
   const keys = Object.keys(f);
   return db().query(`UPDATE finance.ship_requests SET ${keys.map((k, i) => `${k} = $${i + 2}`).join(", ")}, updated_at = now() WHERE id = $1`,
@@ -21,7 +25,7 @@ const ratesOf = (r: any): Rate[] => (Array.isArray(r?.data) ? r.data : Array.isA
 
 /** Address + lines from Best Buy (Mirakl OR11), so the label always matches what Best Buy has. */
 async function loadOrder(orderId: string): Promise<{ state: string; to: ShipTo; lines: ShipLine[] }> {
-  const [o] = (await getOrders([orderId])) as any[];
+  const [o] = (await withTimeout(getOrders([orderId]), 45_000, "Best Buy order lookup")) as any[];
   if (!o) throw new Error(`Best Buy order ${orderId} not found`);
   const a = o.customer?.shipping_address ?? {};
   const name = [a.firstname, a.lastname].filter(Boolean).join(" ") || [o.customer?.firstname, o.customer?.lastname].filter(Boolean).join(" ");
@@ -99,7 +103,7 @@ async function acceptOrder(r: any, dry: boolean) {
   let lines = (await db().query(`SELECT order_item_id::text AS id FROM public.order_items WHERE order_id = $1`, [r.order_id])).rows
     .map((l: any) => ({ id: l.id, accepted: true }));
   if (!lines.length) {
-    const [o] = (await getOrders([r.order_id])) as any[];
+    const [o] = (await withTimeout(getOrders([r.order_id]), 45_000, "Best Buy order lookup")) as any[];
     if (!o) throw new Error(`Best Buy order ${r.order_id} not found`);
     if (o.order_state !== "WAITING_ACCEPTANCE")
       return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${o.order_state}, not waiting for acceptance` }));
@@ -247,7 +251,8 @@ export async function run(args: string[]) {
       const msg = String(e?.message ?? e);
       console.error(`ship_queue ${r.order_id} failed: ${msg}`);
       // A failure after the label was bought stays 'label_bought' so only the Best Buy step is retried.
-      await upd(r.id, r.status === "label_bought" || (await db().query("SELECT status FROM finance.ship_requests WHERE id=$1", [r.id])).rows[0]?.status === "label_bought"
+      const transient = /TRANSIENT|429|timeout|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg);
+      await upd(r.id, transient || r.status === "label_bought" || (await db().query("SELECT status FROM finance.ship_requests WHERE id=$1", [r.id])).rows[0]?.status === "label_bought"
         ? { error: msg } : { status: "failed", error: msg });
     }
   }
