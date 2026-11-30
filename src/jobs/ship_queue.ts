@@ -222,14 +222,18 @@ async function processOne(r: any, dry: boolean) {
 async function queueAutoAccepts() {
   const on = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'auto_accept'`)).rows[0]?.value;
   if (on !== true && on !== "true") return;
-  // Source: the Best Buy order table (public.orders), synced within ~1 minute of a new order. No Mirakl OR11 call here:
-  // its 429 back-off (minutes) froze the every-minute queue on 2026-11-29. Mirakl OR21 still checks the real state.
+  // Two sources, each time-boxed so neither can freeze the queue: Best Buy API (OR11, 20 s max) + order table.
   const ids = new Set<string>();
   const errors: string[] = [];
+  let api = 0, table = 0;
   try {
-    const rows = (await db().query(`SELECT order_id FROM public.orders WHERE status = 'WAITING_ACCEPTANCE' AND order_date > now() - interval '3 days'`)).rows;
-    for (const r of rows) ids.add(r.order_id);
-  } catch (e: any) { errors.push(`public.orders: ${String(e?.message ?? e).slice(0, 200)}`); }
+    const page = await withTimeout(miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 }), 20_000, "OR11");
+    for (const o of (page.orders ?? []) as any[]) { ids.add(o.order_id); api++; }
+  } catch (e: any) { errors.push(`OR11: ${String(e?.message ?? e).slice(0, 150)}`); }
+  try {
+    const rows = (await db().query(`SELECT order_id FROM public.orders WHERE status = 'WAITING_ACCEPTANCE'`)).rows;
+    for (const r of rows) { ids.add(r.order_id); table++; }
+  } catch (e: any) { errors.push(`public.orders: ${String(e?.message ?? e).slice(0, 150)}`); }
   for (const id of ids) {
     await db().query(`INSERT INTO finance.ship_requests (order_id, action, requested_by)
       SELECT $1, 'accept', 'auto' WHERE NOT EXISTS (SELECT 1 FROM finance.ship_requests
@@ -237,7 +241,7 @@ async function queueAutoAccepts() {
   }
   await db().query(`INSERT INTO finance.sync_state (source, cursor, last_run, last_error) VALUES ('auto_accept', $1, now(), $2)
     ON CONFLICT (source) DO UPDATE SET cursor = EXCLUDED.cursor, last_run = now(), last_error = EXCLUDED.last_error`,
-    [`seen ${ids.size}`, errors.join(" | ") || null]);
+    [`seen ${ids.size} (api ${api}, table ${table}) ${[...ids].join(",")}`.slice(0, 250), errors.join(" | ") || null]);
 }
 
 export async function run(args: string[]) {
