@@ -5,6 +5,10 @@ import { startWeb } from "./web.js";
 
 startWeb();
 
+// Safety net: a stray rejected promise or exception is logged, never allowed to kill the always-on worker.
+process.on("unhandledRejection", (e: any) => console.error(`[${new Date().toISOString()}] unhandledRejection:`, e?.message ?? e));
+process.on("uncaughtException", (e: any) => console.error(`[${new Date().toISOString()}] uncaughtException:`, e?.message ?? e));
+
 console.log(`Finance Guy starting ${new Date().toISOString()} node ${process.version} pause=${process.env.PAUSE_JOBS ?? ""} boot="${process.env.RUN_ON_BOOT ?? ""}"`);
 try {
   const r = await db().query("select now() as t, current_database() as d");

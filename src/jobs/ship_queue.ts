@@ -10,8 +10,12 @@ import { getOrders, miraklGet, miraklSend } from "../lib/mirakl.js";
 import { buildStallionShipment, pickCheapest, bbCarrier, type Rate, type ShipTo, type ShipLine, type ReturnAddress } from "../lib/shipping.js";
 
 /** Never let one slow Best Buy / Stallion reply hold the queue: give up after ms and retry next minute. */
-const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> =>
-  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`TRANSIENT: ${what} took > ${ms / 1000}s`)), ms))]);
+const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> => {
+  p.catch(() => {});   // the loser of the race may reject later: never leave it unhandled (that crashed the worker)
+  let t: NodeJS.Timeout;
+  return Promise.race([p, new Promise<T>((_, rej) => { t = setTimeout(() => rej(new Error(`TRANSIENT: ${what} took > ${ms / 1000}s`)), ms); })])
+    .finally(() => clearTimeout(t));
+};
 
 const upd = (id: number, f: Record<string, unknown>) => {
   const keys = Object.keys(f);
