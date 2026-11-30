@@ -6,8 +6,14 @@ import { startWeb } from "./web.js";
 startWeb();
 
 // Safety net: a stray rejected promise or exception is logged, never allowed to kill the always-on worker.
-process.on("unhandledRejection", (e: any) => console.error(`[${new Date().toISOString()}] unhandledRejection:`, e?.message ?? e));
-process.on("uncaughtException", (e: any) => console.error(`[${new Date().toISOString()}] uncaughtException:`, e?.message ?? e));
+// Worker log in the database (finance.worker_log) so problems are visible without Railway access.
+const wlog = (event: string, detail?: string) =>
+  db().query(`INSERT INTO finance.worker_log (event, detail) VALUES ($1, $2)`, [event, detail?.slice(0, 1000) ?? null]).catch(() => {});
+process.on("unhandledRejection", (e: any) => { console.error(`[${new Date().toISOString()}] unhandledRejection:`, e?.message ?? e); void wlog("unhandledRejection", String(e?.stack ?? e)); });
+process.on("uncaughtException", (e: any) => { console.error(`[${new Date().toISOString()}] uncaughtException:`, e?.message ?? e); void wlog("uncaughtException", String(e?.stack ?? e)); });
+process.on("exit", (code) => console.error(`exit ${code}`));
+void wlog("boot", `pid ${process.pid} node ${process.version}`);
+setInterval(() => { void wlog("heartbeat", `running: ${[...running].join(",")} rss ${Math.round(process.memoryUsage().rss / 1e6)}MB`); }, 5 * 60_000);
 
 console.log(`Finance Guy starting ${new Date().toISOString()} node ${process.version} pause=${process.env.PAUSE_JOBS ?? ""} boot="${process.env.RUN_ON_BOOT ?? ""}"`);
 try {
@@ -36,11 +42,14 @@ async function tick(job: Job) {
   if (running.has(job.name)) return; // never overlap the same job
   running.add(job.name);
   const t0 = Date.now();
+  if (job.name !== "ship_queue") void wlog(`start ${job.name}`);
   try {
     await (await job.load()).run([]);
     console.log(`[${new Date().toISOString()}] ${job.name} ok ${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    if (job.name !== "ship_queue" || Date.now() - t0 > 30_000) void wlog(`ok ${job.name}`, `${((Date.now() - t0) / 1000).toFixed(1)}s`);
   } catch (e: any) {
     console.error(`[${new Date().toISOString()}] ${job.name} FAILED:`, e?.message ?? e);
+    void wlog(`FAILED ${job.name}`, String(e?.message ?? e));
   } finally {
     running.delete(job.name);
   }

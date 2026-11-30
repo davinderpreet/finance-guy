@@ -226,14 +226,11 @@ async function processOne(r: any, dry: boolean) {
 async function queueAutoAccepts() {
   const on = (await db().query(`SELECT value FROM finance.app_settings WHERE key = 'auto_accept'`)).rows[0]?.value;
   if (on !== true && on !== "true") return;
-  // Two sources, each time-boxed so neither can freeze the queue: Best Buy API (OR11, 20 s max) + order table.
+  // Source: the Best Buy order table only (synced within ~1 min). Every freeze on 2026-11-29 involved a Mirakl
+  // read here, so auto-accept makes no Mirakl read; OR21 (accept) is the only Best Buy call.
   const ids = new Set<string>();
   const errors: string[] = [];
   let api = 0, table = 0;
-  try {
-    const page = await withTimeout(miraklGet("/orders", { order_state_codes: "WAITING_ACCEPTANCE", max: 100 }), 20_000, "OR11");
-    for (const o of (page.orders ?? []) as any[]) { ids.add(o.order_id); api++; }
-  } catch (e: any) { errors.push(`OR11: ${String(e?.message ?? e).slice(0, 150)}`); }
   try {
     const rows = (await db().query(`SELECT order_id FROM public.orders WHERE status = 'WAITING_ACCEPTANCE'`)).rows;
     for (const r of rows) { ids.add(r.order_id); table++; }
