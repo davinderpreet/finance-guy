@@ -87,6 +87,8 @@ async function bbCarriers() {
 
 /** Best Buy side: OR23 tracking, then OR24 ship. Each step is recorded so a retry resumes where it stopped. */
 async function markShipped(r: any) {
+  // External (Shopify) orders: nothing to tell Best Buy; fulfilment in Shopify is done separately.
+  if (r.source && r.source !== "bestbuy") return void (await upd(r.id, { status: "shipped", error: null }));
   if (!r.bb_tracking_sent) {
     const body = bbCarrier({ service: r.service, service_name: r.service_name, carrier: r.carrier, total: Number(r.total) }, r.tracking_number, await bbCarriers());
     await miraklSend("PUT", `/orders/${encodeURIComponent(r.order_id)}/tracking`, body);
@@ -139,8 +141,9 @@ async function processOne(r: any, dry: boolean) {
     return;
   }
 
+  const external = r.source && r.source !== "bestbuy";   // e.g. Shopify: address + lines come on the row
   // Cheap pre-check from the Best Buy order table: while payment/acceptance is pending, wait without calling Mirakl.
-  if (r.action === "buy") {
+  if (r.action === "buy" && !external) {
     const pre = (await db().query(`SELECT status FROM public.orders WHERE order_id = $1`, [r.order_id])).rows[0]?.status;
     if (["WAITING_ACCEPTANCE", "WAITING_DEBIT", "WAITING_DEBIT_PAYMENT", "STAGING"].includes(pre)) {
       if (Date.now() - new Date(r.created_at).getTime() > 48 * 3600_000)
@@ -148,7 +151,10 @@ async function processOne(r: any, dry: boolean) {
       return void (await upd(r.id, { error: `waiting: Best Buy order is ${pre}` }));
     }
   }
-  const { state, to, lines } = await loadOrder(r.order_id);
+  const { state, to, lines } = external
+    ? { state: "SHIPPING", to: r.ship_to as ShipTo, lines: r.ship_lines as ShipLine[] }
+    : await loadOrder(r.order_id);
+  if (external && (!to?.address1 || !to?.postal_code || !lines?.length)) throw new Error("external order is missing ship_to/ship_lines");
   // Stallion splits services by shipment type: "regular" (Canada Post, Intelcom, Whiz...) and "courier" (UPS, GLS,
   // Purolator...). Quote both and take the cheapest overall; the buy creates the shipment with the winning type.
   const ret = await returnAddress();
@@ -161,7 +167,11 @@ async function processOne(r: any, dry: boolean) {
       quoted.push(...ratesOf(await stallionSend("POST", "/rates", body)).map((x) => ({ ...x, type: t })));
     } catch (e: any) { typeErrors.push(`${t}: ${String(e?.message ?? e).slice(0, 200)}`); }
   }
-  const best = pickCheapest(quoted) as (Rate & { type: string }) | null;
+  const best = (r.service_pref
+    ? quoted.find((x) => x.service === r.service_pref) ?? null
+    : pickCheapest(quoted)) as (Rate & { type: string }) | null;
+  if (!best && r.service_pref && r.action === "buy")
+    return void (await upd(r.id, { status: "needs_approval", rates: quoted, error: `service ${r.service_pref} not offered for this address` }));
   if (!best) throw new Error(`no trackable rates returned. ${typeErrors.join(" | ")}`);
   const shipment = buildStallionShipment(r.order_id, to, lines, ret, best.type);
 
@@ -179,6 +189,7 @@ async function processOne(r: any, dry: boolean) {
     return void (await upd(r.id, { error: `waiting: Best Buy order is ${state}` }));
   }
   if (state !== "SHIPPING") return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
+  if (!external) {
   const existing = await db().query(
     `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
        AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
@@ -207,6 +218,11 @@ async function processOne(r: any, dry: boolean) {
       : Number(gate.links) > 0 ? "Amazon order is linked but not shipping to the warehouse"
       : "not own stock and no Amazon order placed/linked yet";
     if (reason) return void (await upd(r.id, { status: "blocked", error: reason }));
+  }
+  } else {
+    // External (Shopify) orders: Davinder asked for the label explicitly; only guard against a second label.
+    const dup = await db().query(`SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
+    if (dup.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
   }
   if (dry) { console.log("ship_queue dry: would create shipment", JSON.stringify(shipment)); return; }
 
