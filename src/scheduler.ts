@@ -29,6 +29,7 @@ const JOBS: Job[] = [
   { name: "mirakl_sync", everyMin: 60, load: () => import("./jobs/mirakl_sync.js") },
   { name: "amazon_gmail", everyMin: 60, load: () => import("./jobs/amazon_gmail.js") },
   { name: "stallion_sync", everyMin: 60, load: () => import("./jobs/stallion_sync.js") },
+  { name: "label_watch", everyMin: 60, load: () => import("./jobs/label_watch.js") },
   { name: "matcher", everyMin: 60, load: () => import("./jobs/matcher.js") },
   { name: "uline_sync", everyMin: 1440, load: () => import("./jobs/uline_sync.js") },
   { name: "packaging_cost", everyMin: 60, load: () => import("./jobs/packaging_cost.js") },
@@ -76,7 +77,7 @@ function start() {
 console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
 // Two lanes so a long Gmail backfill never blocks costing. Each lane runs its jobs in order, hourly;
 // tick() skips a job that is still running from the previous hour.
-const SLOW = new Set(["amazon_gmail", "uline_sync", "bb_transactions"]);
+const SLOW = new Set(["label_watch", "amazon_gmail", "uline_sync", "bb_transactions"]);
 const lane = (jobs: Job[]) => async () => { for (const job of jobs) await tick(job); };
 const main = lane(JOBS.filter((j) => !SLOW.has(j.name)));
 const slow = lane(JOBS.filter((j) => SLOW.has(j.name)));

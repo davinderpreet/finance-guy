@@ -6,6 +6,7 @@ const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void
   amazon_gmail: () => import("./jobs/amazon_gmail.js"),
   matcher: () => import("./jobs/matcher.js"),
   stallion_sync: () => import("./jobs/stallion_sync.js"),
+  label_watch: () => import("./jobs/label_watch.js"),
   uline_sync: () => import("./jobs/uline_sync.js"),
   packaging_cost: () => import("./jobs/packaging_cost.js"),
   stock_cost: () => import("./jobs/stock_cost.js"),

@@ -157,3 +157,9 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - ≥95% of 2026 dropship orders confirmed-linked; every unmatched one appears in the brief.
 - Re-running any job twice changes nothing (idempotency).
 - `SELECT costing_status, count(*) FROM finance.v_order_pnl GROUP BY 1` — `complete` grows each day.
+
+### 10. label_watch (hourly, slow lane) — Davinder 2026-12-01
+- "With orders like Intelcom we need to check through the API and confirm our drop-off."
+- Polls Stallion GET /shipments/{id} for outbound labels (shipping_labels + ship_requests) from the last 14 days that are
+  not delivered/voided; stores status/last event in `finance.label_tracking` (first_moved_at = first time off 'ready').
+- `finance.v_dropoff_missing` = labels still 'ready'/'processing' 24h+ after purchase (carrier never scanned) -> chase the team.
