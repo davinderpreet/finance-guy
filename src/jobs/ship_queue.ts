@@ -120,10 +120,24 @@ async function acceptOrder(r: any, dry: boolean) {
   console.log(`ship_queue accepted ${r.order_id} (${lines.length} lines)`);
 }
 
+function trackingOf(x: any): string | null {
+  return x?.tracking_number ?? x?.tracking_code ?? x?.shipment?.tracking_number ?? x?.shipment?.tracking_code ?? null;
+}
+
 async function processOne(r: any, dry: boolean) {
   if (r.action === "accept") return acceptOrder(r, dry);
   // Resume: label already bought, Best Buy not done yet.
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
+  // Resume: label paid but Stallion returned no tracking yet -> read it from the shipment, then mark shipped.
+  if (r.status === "label_no_tracking") {
+    if (dry || !r.stallion_shipment_id) return;
+    const sh = await stallionGet(`/shipments/${r.stallion_shipment_id}`);
+    const tn = trackingOf(sh?.data?.data ?? sh?.data ?? {});
+    if (!tn) return; // try again next minute
+    await upd(r.id, { status: "label_bought", tracking_number: tn, error: null });
+    await markShipped({ ...r, status: "label_bought", tracking_number: tn });
+    return;
+  }
 
   // Cheap pre-check from the Best Buy order table: while payment/acceptance is pending, wait without calling Mirakl.
   if (r.action === "buy") {
@@ -168,7 +182,7 @@ async function processOne(r: any, dry: boolean) {
   const existing = await db().query(
     `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
        AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
-     UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','shipped')`, [r.order_id, r.id]);
+     UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
   if (existing.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
 
   // Davinder 2026-11-29: no label / no "shipped" until we actually have the goods:
@@ -212,12 +226,17 @@ async function processOne(r: any, dry: boolean) {
   if (pick.total > Number(r.max_total))
     return void (await upd(r.id, { status: "needs_approval", error: `cheapest is $${pick.total}, above the $${r.max_total} limit` }));
 
-  const label = (await stallionSend("POST", `/labels/${sid}`, { service: pick.service, label_format: "pdf" }, `ship-label-${r.order_id}-${r.id}`))
-  // key per request row: retries of one row never double-buy; a NEW row (manual retry after e.g. a 402
-  // "insufficient credits") gets a fresh key so Stallion doesn't replay the cached failure. Duplicate
-  // labels across rows are blocked by the existing-label guard above.?.data ?? {};
-  const tracking = label.tracking_number ?? label.tracking_code;
-  if (!tracking) throw new Error(`label bought but no tracking number returned: ${JSON.stringify(label).slice(0, 300)}`);
+  // Idempotency key per request row: retries of one row never double-buy; a NEW row (manual retry after e.g. a 402
+  // "insufficient credits") gets a fresh key so Stallion doesn't replay the cached failure. Duplicate labels across
+  // rows are blocked by the existing-label guard above.
+  const body = await stallionSend("POST", `/labels/${sid}`, { service: pick.service, label_format: "pdf" }, `ship-label-${r.order_id}-${r.id}`);
+  const label = body?.data?.data ?? body?.data ?? {};
+  const tracking = trackingOf(label);
+  if (!tracking) {
+    // Paid, but no tracking yet: never 'failed' (that would invite a second purchase). The resume step polls the shipment.
+    await upd(r.id, { status: "label_no_tracking", label_url: label.label_url ?? null, total: pick.total, error: `label bought, waiting for tracking (ship_code ${label.ship_code ?? "?"})` });
+    return;
+  }
   await upd(r.id, { status: "label_bought", tracking_number: tracking, label_url: label.label_url ?? null, total: Number(label.rate?.total ?? pick.total), error: null });
   console.log(`ship_queue bought ${r.order_id}: ${pick.service_name ?? pick.service} $${label.rate?.total ?? pick.total} ${tracking}`);
 
@@ -259,7 +278,7 @@ export async function run(args: string[]) {
       ON CONFLICT (source) DO UPDATE SET last_run = now(), last_error = EXCLUDED.last_error`, [msg]).catch(() => {});
   }
   if (!stallionConfigured()) { console.log("ship_queue: STALLION_API_TOKEN not set"); return; }
-  const rows = (await db().query(`SELECT * FROM finance.ship_requests WHERE status IN ('pending','label_bought') ORDER BY id LIMIT 20`)).rows;
+  const rows = (await db().query(`SELECT * FROM finance.ship_requests WHERE status IN ('pending','label_bought','label_no_tracking') ORDER BY id LIMIT 20`)).rows;
   for (const r of rows) {
     try { await processOne(r, dry); }
     catch (e: any) {
@@ -267,7 +286,7 @@ export async function run(args: string[]) {
       console.error(`ship_queue ${r.order_id} failed: ${msg}`);
       // A failure after the label was bought stays 'label_bought' so only the Best Buy step is retried.
       const transient = /TRANSIENT|429|timeout|ECONNRESET|ETIMEDOUT|fetch failed/i.test(msg);
-      await upd(r.id, transient || r.status === "label_bought" || (await db().query("SELECT status FROM finance.ship_requests WHERE id=$1", [r.id])).rows[0]?.status === "label_bought"
+      await upd(r.id, transient || ["label_bought", "label_no_tracking"].includes(r.status) || ["label_bought", "label_no_tracking"].includes((await db().query("SELECT status FROM finance.ship_requests WHERE id=$1", [r.id])).rows[0]?.status)
         ? { error: msg } : { status: "failed", error: msg });
     }
   }
