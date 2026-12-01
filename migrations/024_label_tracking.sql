@@ -25,3 +25,17 @@ FROM finance.label_tracking t
 WHERE t.status IN ('ready', 'processing')
   AND t.label_created_at < now() - interval '24 hours'
 ORDER BY t.label_created_at;
+
+-- 2026-12-01 refinement: Stallion 'ready' = label made, Stallion never received the parcel (not dropped off);
+-- 'processing' = Stallion has it, carrier hasn't scanned yet.
+CREATE OR REPLACE VIEW finance.v_dropoff_missing AS
+SELECT t.bb_order_id, t.tracking_number, t.carrier, t.status, t.label_created_at,
+       round(extract(epoch FROM now() - t.label_created_at) / 3600) AS hours_since_label, t.last_event, t.checked_at
+FROM finance.label_tracking t
+WHERE t.status = 'ready' AND t.label_created_at < now() - interval '24 hours' ORDER BY t.label_created_at;
+
+CREATE OR REPLACE VIEW finance.v_at_stallion_not_scanned AS
+SELECT t.bb_order_id, t.tracking_number, t.carrier, t.status, t.label_created_at,
+       round(extract(epoch FROM now() - t.label_created_at) / 3600) AS hours_since_label, t.checked_at
+FROM finance.label_tracking t
+WHERE t.status = 'processing' AND t.label_created_at < now() - interval '24 hours' ORDER BY t.label_created_at;

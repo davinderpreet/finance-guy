@@ -294,6 +294,14 @@ export async function run(args: string[]) {
       ON CONFLICT (source) DO UPDATE SET last_run = now(), last_error = EXCLUDED.last_error`, [msg]).catch(() => {});
   }
   if (!stallionConfigured()) { console.log("ship_queue: STALLION_API_TOKEN not set"); return; }
+  // On-demand drop-off check: set app_settings 'label_watch_now' = true (or a JSON array of tracking numbers).
+  try {
+    const now = (await db().query(`DELETE FROM finance.app_settings WHERE key = 'label_watch_now' RETURNING value`)).rows[0]?.value;
+    if (now) {
+      const { run: watch } = await import("./label_watch.js");
+      await watch(Array.isArray(now) ? ["--only", now.join(",")] : []);
+    }
+  } catch (e: any) { console.error(`ship_queue label_watch_now failed: ${String(e?.message ?? e)}`); }
   const rows = (await db().query(`SELECT * FROM finance.ship_requests WHERE status IN ('pending','label_bought','label_no_tracking') ORDER BY id LIMIT 20`)).rows;
   for (const r of rows) {
     try { await processOne(r, dry); }

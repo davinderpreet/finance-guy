@@ -1,11 +1,13 @@
 // label_watch (hourly) — Davinder 2026-12-01: confirm every label we bought was actually dropped off / scanned.
 // Polls Stallion GET /shipments/{id} for outbound labels from the last 14 days that are not delivered yet and
 // records the carrier status in finance.label_tracking. finance.v_dropoff_missing lists labels still 'ready'
-// (never scanned by the carrier) 24h+ after purchase. Read-only on Stallion; safe to re-run.
+// (Stallion never received the parcel) 24h+ after purchase; v_at_stallion_not_scanned = Stallion has it ('processing')
+// but the carrier hasn't scanned it yet. Read-only on Stallion; safe to re-run.
+// On demand: app_settings 'label_watch_now' = true | ["SE...","SW..."] (picked up by ship_queue within a minute).
 import { db, setCursor } from "../db.js";
 import { stallionConfigured, stallionGet } from "../lib/stallion.js";
 
-const MAX_PER_RUN = Number(process.env.LABEL_WATCH_MAX ?? 250);
+const MAX_PER_RUN = Number(process.env.LABEL_WATCH_MAX ?? 600);
 const FINAL = ["delivered", "voided", "cancelled", "canceled", "returned"];
 
 function first<T>(...v: T[]): T | undefined { return v.find((x) => x !== undefined && x !== null && x !== ""); }
@@ -23,6 +25,8 @@ export function lastEvent(s: any): { text: string | null; at: string | null } {
 
 export async function run(args: string[]) {
   const dry = args.includes("--dry");
+  const onlyIdx = args.indexOf("--only");
+  const only = onlyIdx >= 0 ? (args[onlyIdx + 1] ?? "").split(",").map((x) => x.trim()).filter(Boolean) : null;
   if (!stallionConfigured()) { console.log("label_watch: STALLION_API_TOKEN not set"); return; }
   const rows = (await db().query(`
     WITH c AS (
@@ -38,7 +42,8 @@ export async function run(args: string[]) {
     SELECT DISTINCT ON (c.stallion_shipment_id) c.*, t.status AS prev_status, t.first_moved_at, t.checked_at
     FROM c LEFT JOIN finance.label_tracking t USING (stallion_shipment_id)
     WHERE coalesce(t.status, '') NOT IN (${FINAL.map((s) => `'${s}'`).join(",")})
-    ORDER BY c.stallion_shipment_id, c.created_at`)).rows
+      AND ($1::text[] IS NULL OR c.tracking_number = ANY($1::text[]))
+    ORDER BY c.stallion_shipment_id, c.created_at`, [only])).rows
     .sort((a: any, b: any) => (a.checked_at ? new Date(a.checked_at).getTime() : 0) - (b.checked_at ? new Date(b.checked_at).getTime() : 0))
     .slice(0, MAX_PER_RUN);
 

@@ -162,4 +162,5 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - "With orders like Intelcom we need to check through the API and confirm our drop-off."
 - Polls Stallion GET /shipments/{id} for outbound labels (shipping_labels + ship_requests) from the last 14 days that are
   not delivered/voided; stores status/last event in `finance.label_tracking` (first_moved_at = first time off 'ready').
-- `finance.v_dropoff_missing` = labels still 'ready'/'processing' 24h+ after purchase (carrier never scanned) -> chase the team.
+- `v_dropoff_missing` = still 'ready' 24h+ (Stallion never received it = not dropped off). `v_at_stallion_not_scanned` = 'processing' 24h+ (at Stallion, carrier not scanned).
+- On demand: app_settings 'label_watch_now' = true or ["SE..."] -> ship_queue runs label_watch within a minute.
