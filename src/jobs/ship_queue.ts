@@ -212,7 +212,10 @@ async function processOne(r: any, dry: boolean) {
   if (pick.total > Number(r.max_total))
     return void (await upd(r.id, { status: "needs_approval", error: `cheapest is $${pick.total}, above the $${r.max_total} limit` }));
 
-  const label = (await stallionSend("POST", `/labels/${sid}`, { service: pick.service, label_format: "pdf" }, `ship-label-${r.order_id}`))?.data ?? {};
+  const label = (await stallionSend("POST", `/labels/${sid}`, { service: pick.service, label_format: "pdf" }, `ship-label-${r.order_id}-${r.id}`))
+  // key per request row: retries of one row never double-buy; a NEW row (manual retry after e.g. a 402
+  // "insufficient credits") gets a fresh key so Stallion doesn't replay the cached failure. Duplicate
+  // labels across rows are blocked by the existing-label guard above.?.data ?? {};
   const tracking = label.tracking_number ?? label.tracking_code;
   if (!tracking) throw new Error(`label bought but no tracking number returned: ${JSON.stringify(label).slice(0, 300)}`);
   await upd(r.id, { status: "label_bought", tracking_number: tracking, label_url: label.label_url ?? null, total: Number(label.rate?.total ?? pick.total), error: null });
