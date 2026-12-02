@@ -151,9 +151,13 @@ async function processOne(r: any, dry: boolean) {
       return void (await upd(r.id, { error: `waiting: Best Buy order is ${pre}` }));
     }
   }
-  const { state, to, lines } = external
+  const loaded = external
     ? { state: "SHIPPING", to: r.ship_to as ShipTo, lines: r.ship_lines as ShipLine[] }
     : await loadOrder(r.order_id);
+  const { state, lines } = loaded;
+  // Best Buy order with an approved address correction (e.g. carrier-suggested postal code, Davinder 2026-12-02):
+  // ship_to on the row overrides only the fields it names.
+  const to: ShipTo = !external && r.ship_to ? { ...loaded.to, ...r.ship_to } : loaded.to;
   if (external && (!to?.address1 || !to?.postal_code || !lines?.length)) throw new Error("external order is missing ship_to/ship_lines");
   // Stallion splits services by shipment type: "regular" (Canada Post, Intelcom, Whiz...) and "courier" (UPS, GLS,
   // Purolator...). Quote both and take the cheapest overall; the buy creates the shipment with the winning type.

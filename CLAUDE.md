@@ -145,6 +145,7 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - Stallion token scopes needed: rates:read, shipments:write, labels:create (+ billing:read for stallion_sync).
 - Ship gate (Davinder 2026-11-29): buy only if every line is own stock (sku_landed_cost) OR a confirmed Amazon link ships to
   the warehouse. Amazon-direct orders never get a Stallion label. Otherwise status 'blocked'. `override=true` forces one order.
+- Address correction (Davinder 2026-12-02): `ship_to` jsonb on a Best Buy row overrides only the named fields (e.g. {"postal_code":"N2C 0B4"}).
 - Holds: finance.order_holds kind 'hold' (never ship) or 'amazon' (needs Amazon link even if own-stock SKU). Release = released_at.
 - Auto-accept: every minute, all Best Buy orders WAITING_ACCEPTANCE get an 'accept' request (OR21). Toggle app_settings 'auto_accept'.
 
