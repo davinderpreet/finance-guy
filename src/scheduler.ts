@@ -74,6 +74,8 @@ if (process.env.PAUSE_JOBS === "1") {
 }
 
 function start() {
+// Ops Lead Telegram bot (read-only, step 1): own long-poll loop + morning standup check. Off if no TELEGRAM_BOT_TOKEN.
+void import("./jobs/ops_lead.js").then((m) => m.startOpsLead()).catch((e) => void wlog("ops_lead start FAILED", String(e?.message ?? e)));
 console.log(`Finance Guy worker up: ${JOBS.map((j) => `${j.name}/${j.everyMin}m`).join(", ")}`);
 // Two lanes so a long Gmail backfill never blocks costing. Each lane runs its jobs in order, hourly;
 // tick() skips a job that is still running from the previous hour.

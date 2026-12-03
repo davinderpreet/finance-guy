@@ -167,3 +167,10 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
   not delivered/voided; stores status/last event in `finance.label_tracking` (first_moved_at = first time off 'ready').
 - `v_dropoff_missing` = still 'ready' 24h+ (Stallion never received it = not dropped off). `v_at_stallion_not_scanned` = 'processing' 24h+ (at Stallion, carrier not scanned).
 - On demand: app_settings 'label_watch_now' = true or ["SE..."] -> ship_queue runs label_watch within a minute.
+
+### 11. ops_lead (Telegram bot, always on) — Davinder 2026-12-03
+- Step 1 = READ-ONLY Ops Lead on Telegram (env TELEGRAM_BOT_TOKEN, ANTHROPIC_API_KEY, optional OPS_LEAD_MODEL). Long-polls getUpdates.
+- Answers only `ops.telegram_users.allowed` users; unknown users get their Telegram ID back and are logged (worker_log 'telegram unknown user').
+- Claude tool loop with two tools: `journal_page(order)` and `sql` (single SELECT/WITH, READ ONLY transaction, 20 s, 200 rows).
+- Morning standup at app_settings 'ops_lead_brief_time' (Toronto, default "08:00") to allowed owners; `/brief` on demand.
+- Conversation kept in `ops.telegram_messages` (last 12 h as context). No actions yet: approvals + acting come in step 2/3.
