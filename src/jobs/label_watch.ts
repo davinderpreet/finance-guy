@@ -55,7 +55,7 @@ export async function run(args: string[]) {
       const status = String(first(s.status, s.shipment_status) ?? "unknown").toLowerCase();
       const ev = lastEvent(s);
       const carrier = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
-      const isMoved = status !== "ready" && status !== "processing" && status !== "unknown";
+      const isMoved = !["ready", "processing", "unknown", "voided", "cancelled", "canceled"].includes(status);
       if (isMoved && !r.first_moved_at) moved++;
       if (status === "delivered") delivered++;
       checked++;
