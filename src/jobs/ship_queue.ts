@@ -89,6 +89,16 @@ async function bbCarriers() {
 async function markShipped(r: any) {
   // External (Shopify) orders: nothing to tell Best Buy; fulfilment in Shopify is done separately.
   if (r.source && r.source !== "bestbuy") return void (await upd(r.id, { status: "shipped", error: null }));
+  if (r.reship) {
+    try {
+      const body = bbCarrier({ service: r.service, service_name: r.service_name, carrier: r.carrier, total: Number(r.total) }, r.tracking_number, await bbCarriers());
+      await miraklSend("PUT", `/orders/${encodeURIComponent(r.order_id)}/tracking`, body);
+      await upd(r.id, { bb_tracking_sent: true, status: "shipped", error: null });
+    } catch (e: any) {
+      await upd(r.id, { status: "shipped", error: `new label bought; Best Buy refused the tracking update: ${String(e?.message ?? e).slice(0, 300)}` });
+    }
+    return;
+  }
   if (!r.bb_tracking_sent) {
     const body = bbCarrier({ service: r.service, service_name: r.service_name, carrier: r.carrier, total: Number(r.total) }, r.tracking_number, await bbCarriers());
     await miraklSend("PUT", `/orders/${encodeURIComponent(r.order_id)}/tracking`, body);
@@ -192,8 +202,11 @@ async function processOne(r: any, dry: boolean) {
       return void (await upd(r.id, { status: "skipped", error: `still ${state} after 2 days` }));
     return void (await upd(r.id, { error: `waiting: Best Buy order is ${state}` }));
   }
-  if (state !== "SHIPPING") return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
-  if (!external) {
+  if (state !== "SHIPPING" && !(r.reship && ["SHIPPED", "RECEIVED", "SHIPPING"].includes(state)))
+    return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
+  // Reship (Davinder 2026-12-02): a replacement label for an order whose first label was wrong. Davinder asks for it
+  // explicitly, so the existing-label guard and the stock gate don't apply.
+  if (!external && !r.reship) {
   const existing = await db().query(
     `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
        AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
