@@ -136,8 +136,18 @@ function trackingOf(x: any): string | null {
   return x?.tracking_number ?? x?.tracking_code ?? x?.shipment?.tracking_number ?? x?.shipment?.tracking_code ?? null;
 }
 
+/** Void a Stallion label (Davinder 2026-12-03): POST /shipments/{id}/void. Only when Davinder asks for that label. */
+async function voidLabel(r: any, dry: boolean) {
+  if (!r.stallion_shipment_id) return void (await upd(r.id, { status: "failed", error: "void needs stallion_shipment_id" }));
+  if (dry) return void console.log("ship_queue dry: would void", r.stallion_shipment_id);
+  const res = await stallionSend("POST", `/shipments/${r.stallion_shipment_id}/void`, {}, `ship-void-${r.stallion_shipment_id}`);
+  await upd(r.id, { status: "voided", error: JSON.stringify(res?.data ?? res ?? {}).slice(0, 300) });
+  console.log(`ship_queue voided shipment ${r.stallion_shipment_id} (${r.order_id})`);
+}
+
 async function processOne(r: any, dry: boolean) {
   if (r.action === "accept") return acceptOrder(r, dry);
+  if (r.action === "void") return voidLabel(r, dry);
   // Resume: label already bought, Best Buy not done yet.
   if (r.status === "label_bought") { if (!dry) await markShipped(r); return; }
   // Resume: label paid but Stallion returned no tracking yet -> read it from the shipment, then mark shipped.
