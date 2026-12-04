@@ -6,6 +6,9 @@
 // after Stallion hands it over) and delivered_at, plus the status label_tracking reports.
 // Response (docs.stallion.ca): { tracking_number, ship_code, carrier, status, events: [{ status, description, location, occurred_at }] }
 
+/** Bump when the scan rules change: label_watch re-reads delivered labels once to recompute their times. */
+export const SCAN_RULES = "2";
+
 export interface TrackEvent { status: string | null; description: string | null; location: string | null; at: string | null; }
 export interface TrackSummary {
   trackingStatus: string | null;
@@ -24,14 +27,18 @@ const lc = (s: any) => String(s ?? "").toLowerCase();
 export function isInfoOnly(e: TrackEvent): boolean {
   const st = lc(e.status), d = lc(e.description);
   if (["incomplete", "ready", "label_created", "pre_transit", "pre-transit", "created", "information_received", "unknown"].includes(st)) return true;
-  return /label (created|printed|generated)|shipment (created|information)|information (received|sent)|electronic (shipping|notification)|pre-?transit|awaiting (item|parcel|package|drop)|order (created|received)|manifest/.test(d);
+  // Seen on real data 2026-12-04: Intelcom "Tendered for Delivery" and pt.220 "Unassigned" come BEFORE Stallion receives the parcel.
+  return /label (created|printed|generated)|shipment (created|information)|information (received|sent|submitted)|electronic (shipping|notification|information)|pre-?transit|awaiting (item|parcel|package|drop|shipment)|order (created|received)|manifest|tendered for delivery|^unassigned$/.test(d);
 }
 
 /** Scans done by Stallion itself (parcel received / processed at a Stallion location), before a carrier has it. */
 export function isStallionScan(e: TrackEvent): boolean {
   const st = lc(e.status), d = lc(e.description);
   if (["processing", "received", "received_at_stallion", "at_stallion"].includes(st)) return true;
-  return /stallion|^received( at|$| by| -)|^parcel received|^package received|^processed at|^processing/.test(d);
+  // Real Stallion chain (Dec 2026): "Received at Brampton ON, CA" (drop-off) > "Received at Mississauga ON, CA" (hub) > "Processed" >
+  // "In-transit from Mississauga ON, CA"; the carrier then logs "Arrived at Terminal Location" / "Received from Prior Carrier" (Intelcom),
+  // "Assigned" / "In Transit" (pt.220), "Shipment picked up by Canada Post". Note "Item processed" is Canada Post, not Stallion.
+  return /stallion|^received at |^received$|^parcel received|^package received|^processed( at|$)|^processing|^in-transit from /.test(d);
 }
 
 export function isDelivered(e: TrackEvent): boolean {
