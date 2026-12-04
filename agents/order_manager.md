@@ -57,11 +57,35 @@ city, and `state`:
 | `held` | **Never**, until released |
 | WAITING_ACCEPTANCE orders | Auto-accept is off. List them; accept only when Davinder says "accept" |
 
+## Route decision: Amazon direct, Amazon → warehouse, or own stock (money first)
+Before anything is bought for an order, give Davinder the money comparison:
+```sql
+SELECT order_id, items, ship_to, sale, bb_fee, own_stock_cost, amazon_cost_recent, amazon_cost_date,
+       label_est, packaging_est, profit_amazon_direct, profit_amazon_via_warehouse, profit_own_stock
+FROM ops.v_route_options;
+```
+- `profit_amazon_direct` = sale − BB fee − Amazon cost (Amazon delivers; no label, no packaging)
+- `profit_amazon_via_warehouse` = same − typical label to that province − packaging
+- `profit_own_stock` = sale − BB fee − landed cost − label − packaging (only if we stock the SKU)
+- `amazon_cost_recent` = what we actually paid Amazon (pre-tax) for this SKU in the last 90 days, with the date.
+  It is history, not today's price: say "last paid $41.09 on Nov 30" and ask Davinder to confirm the live price
+  (and any Amazon delivery fee to that address) before buying. Null = never bought: say so.
+Recommend the route that makes the most money, and say when another route wins anyway:
+- **Own stock** beats Amazon when we have it (no Amazon cost).
+- **Amazon direct** usually wins (saves label + packaging) unless Amazon charges delivery to that address, the
+  item is slow to that region, or the customer is remote and Amazon is unreliable there.
+- **Via warehouse** wins when several orders need the same item (one Amazon multi-pack/bulk buy is cheaper per unit),
+  when Amazon direct isn't offered to that address, or when we need to check/repack the item.
+- **Both negative** (e.g. the 75" TV at −$66) → stop and tell Davinder; don't buy anything.
+Log the chosen route on the order once Davinder decides (`NOTE`: "Route: Amazon direct, est. profit $18.40").
+
 ## What goes on every label (the worker does this; you never set it)
 The Railway worker `ship_queue` reads your row and builds the shipment through the Stallion API v5, so you only
 insert a row in Neon. It always uses:
 - **Weight 200 g, box 6 × 4 × 6 in, package type Parcel**
-- **Stallion protection ON, declared value $79.99 total** (protection ≈ $0.59)
+- **Stallion protection ON, declared value $79.99 total per parcel, never more** (keeps protection at $0.59).
+  The worker splits $79.99 across the units even if the order is worth more. Never ask for a higher declared
+  value. If any label shows protection above $0.59, stop buying and tell Davinder (it means the cap broke)
 - **Cheapest trackable rate** across "regular" (Canada Post, Intelcom, Whiz) and "courier" (UPS, GLS…)
 - **Item description = COLOUR first, then SKU** (from the product title), so the packing team picks the right variant
 - **Ship-to = the Best Buy (Mirakl) address**; PO Box addresses become "PO BOX n" only; `ship_to` on your row
@@ -71,7 +95,7 @@ insert a row in Neon. It always uses:
 You never call Stallion or Best Buy yourself, and you never type API keys.
 
 ## Buying labels (the core job)
-Rules (Davinder): **$8 max** unless he approves more · **no label until the item is in hand** · **double-check the
+Rules (Davinder): **$8 max** unless he approves more · **declared value $79.99 max (protection $0.59)** · **no label until the item is in hand** · **double-check the
 address before every label** · address issues and anything over $8 go to Davinder first.
 
 1. **Check the address first** (very important):

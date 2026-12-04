@@ -1,0 +1,5 @@
+-- 031: ops.v_route_options (Davinder 2026-12-03) — for orders needing sourcing (or own stock): profit if Amazon ships
+-- direct vs Amazon → warehouse → Stallion vs own stock. Amazon cost = what we actually paid (pre-tax ledger
+-- amazon_cost, non-estimate) per unit on single-SKU orders in the last 90 days; label = avg Stallion label to that
+-- province (30 days, default $8); packaging = avg packaging event (30 days); BB fee = order_items commission or 15%.
+-- Definition applied in Neon 2026-12-03 (DROP + CREATE); see pg_get_viewdef('ops.v_route_options').
