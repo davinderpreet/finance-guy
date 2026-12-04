@@ -5,7 +5,10 @@
 // If an Amazon link is confirmed later, the stock cost is set to 0 (never deleted) -- except mixed orders,
 // where own-stock lines keep their landed cost and the Amazon order covers the other lines.
 // Fully refunded own-stock orders get a restock_credit (item comes back; Davinder 2026-11-28).
+// Reship (Davinder 2026-12-03): one more own_stock_cost at landed cost per reship label (source_ref 'reship:<tracking>');
+// see lib/reship.ts. A reshipped SKU without a landed cost posts nothing and is listed (reshipsNeedingCost).
 import { db, setCursor, setError } from "../db.js";
+import { RESHIP_LINES_CTE, supersedeVoidedReships } from "../lib/reship.js";
 
 export async function run(args: string[]) {
   const pool = db(), dry = args.includes("--dry");
@@ -56,9 +59,28 @@ export async function run(args: string[]) {
       HAVING bool_and(coalesce(landed, avg_cost) IS NOT NULL)
       ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE SET amount = EXCLUDED.amount, is_estimate = EXCLUDED.is_estimate, note = EXCLUDED.note
       WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount OR finance.cost_events.is_estimate IS DISTINCT FROM EXCLUDED.is_estimate`);
+    // Reship units: one more unit of every shipped line (or the reship's own ship_lines) at landed cost.
+    const reshipSql = `
+      WITH ${RESHIP_LINES_CTE},
+      priced AS (
+        SELECT rl.*, (SELECT lc.unit_cost FROM finance.sku_landed_cost lc WHERE lc.sku = rl.sku
+                      AND lc.effective_from <= rl.created_at::date ORDER BY lc.effective_from DESC LIMIT 1) landed
+        FROM rl)`;
+    const reship = await c.query(`${reshipSql}
+      INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
+      SELECT order_id, min(created_at), 'own_stock_cost', -round(sum(quantity * landed), 2), false, 'stock',
+             'reship:' || tracking_number, 'reship unit (landed cost), label ' || tracking_number
+      FROM priced GROUP BY order_id, tracking_number
+      HAVING bool_and(landed IS NOT NULL)
+      ON CONFLICT (order_id, event_type, source, source_ref) DO UPDATE SET amount = EXCLUDED.amount, is_estimate = EXCLUDED.is_estimate, note = EXCLUDED.note
+      WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount OR finance.cost_events.is_estimate IS DISTINCT FROM EXCLUDED.is_estimate`);
+    const reshipNoCost = (await c.query(`${reshipSql}
+      SELECT order_id, tracking_number, array_agg(sku) FILTER (WHERE landed IS NULL) skus
+      FROM priced GROUP BY order_id, tracking_number HAVING NOT bool_and(landed IS NOT NULL)`)).rows;
+    const reshipVoided = await c.query(supersedeVoidedReships("own_stock_cost"));
     const superseded = await c.query(`
       UPDATE finance.cost_events e SET amount = 0, note = 'superseded: Amazon link confirmed'
-      WHERE e.event_type = 'own_stock_cost' AND e.source = 'stock' AND e.amount <> 0
+      WHERE e.event_type = 'own_stock_cost' AND e.source = 'stock' AND e.source_ref = 'stock' AND e.amount <> 0
         AND EXISTS (SELECT 1 FROM finance.order_links l WHERE l.bb_order_id = e.order_id AND l.status = 'confirmed')
         AND NOT (EXISTS (SELECT 1 FROM finance.v_order_lines i JOIN finance.sku_landed_cost lc ON lc.sku = i.sku WHERE i.order_id = e.order_id)
              AND EXISTS (SELECT 1 FROM finance.v_order_lines i WHERE i.order_id = e.order_id
@@ -71,7 +93,7 @@ export async function run(args: string[]) {
                (SELECT sum(x.amount) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'customer_refund') refunded,
                (SELECT sum(x.amount) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'revenue_item') revenue,
                (SELECT max(x.event_date) FROM finance.cost_events x WHERE x.order_id = e.order_id AND x.event_type = 'customer_refund') refund_date
-        FROM finance.cost_events e WHERE e.event_type = 'own_stock_cost' GROUP BY e.order_id)
+        FROM finance.cost_events e WHERE e.event_type = 'own_stock_cost' AND e.source_ref = 'stock' GROUP BY e.order_id)
       INSERT INTO finance.cost_events (order_id, event_date, event_type, amount, is_estimate, source, source_ref, note)
       SELECT order_id, refund_date, 'restock_credit', -cost, false, 'stock', 'restock', 'own stock returned to warehouse'
       FROM r WHERE cost < 0 AND revenue > 0 AND -coalesce(refunded, 0) >= 0.95 * revenue
@@ -85,7 +107,7 @@ export async function run(args: string[]) {
         AND NOT EXISTS (SELECT 1 FROM sku_unit u WHERE u.sku = i.sku)
         AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost lc WHERE lc.sku = i.sku)
       GROUP BY 1 ORDER BY 2 DESC LIMIT 20`)).rows;
-    console.log("stock_cost", { posted: posted.rowCount, superseded: superseded.rowCount, restockCredits: restock.rowCount, skusNeedingCost: noCost });
+    console.log("stock_cost", { posted: posted.rowCount, reshipUnits: reship.rowCount, reshipVoided: reshipVoided.rowCount, reshipsNeedingCost: reshipNoCost, superseded: superseded.rowCount, restockCredits: restock.rowCount, skusNeedingCost: noCost });
     if (dry) await c.query("ROLLBACK"); else { await c.query("COMMIT"); await setCursor("stock_cost", new Date().toISOString()); }
   } catch (e: any) { await c.query("ROLLBACK"); await setError("stock_cost", String(e?.message ?? e)); throw e; }
   finally { c.release(); }
