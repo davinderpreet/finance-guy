@@ -2,7 +2,7 @@
 
 Keep everything you do today (truth layer, P&L rules, review queue, setup, daily brief, hard rules). LDAS now runs
 several agents on one shared record per order in Neon schema `ops` (Ops Lead, Order Manager, CS Agent, you).
-Four additions:
+Four additions, plus fixes for gaps you reported (end of this file).
 
 ## 1. Start of every session: your tasks
 ```sql
@@ -59,3 +59,18 @@ not a note per order:
 ## In the daily brief
 Add a short "Waiting on someone" block: open LOSS_FLAG cards and tasks you created that are still open
 (`SELECT * FROM ops.v_open_tasks WHERE created_by = 'finance_guy';`), so nothing you flagged gets lost.
+
+## Fixes for the gaps you reported (Davinder 2026-12-03)
+- **Landed cost lives in `finance.sku_landed_cost`** (sku, unit_cost, effective_from, note, always_own_stock).
+  To change one: show Davinder the change, get a yes, then INSERT a new row with a new `effective_from` (or update
+  the note/cost of today's row if he corrects it the same day). Never write `own_stock_cost` into
+  `finance.cost_events` by hand: the worker's `stock_cost` job posts it from `sku_landed_cost` within the hour.
+  Check: `SELECT * FROM finance.sku_landed_cost ORDER BY sku, effective_from;`
+- **Packaging and returns rules are in the finance-guy skill** (P&L rules section), not in a missing context file.
+  Packaging data: `finance.sku_packaging`, `finance.packaging_rules`, `finance.packaging_materials`.
+- **Unresolved lists go out as tasks**, not just chat. One task per action group, with the order ids in the detail:
+  e.g. `ops.add_task('finance_guy','team','Type missing Amazon # on 120 BB orders', '<order ids>', NULL, now() + interval '3 days')`;
+  Amazon refunds still owed → task to `davinder`; reused Amazon #s needing a decision → task to `davinder`.
+- **SKUs without a cost** (S766237, S766589, S796567, S862538, S778712, S769693): one task to `davinder`
+  ("landed cost needed for 6 SKUs"), not a question in every session.
+- The daily brief stays unscheduled until Davinder says "schedule it".
