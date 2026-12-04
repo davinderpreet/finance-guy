@@ -1,0 +1,53 @@
+# Order Journal + tasks (shared with Ops Lead, Order Manager, Finance Guy)
+
+LDAS now runs several agents on one shared record per order in Neon (schema `ops`). You keep working exactly as
+before (cs.case_log, cs.followups, cs.learned_rules). Your cs.case_log lines already appear in every order's journal
+automatically, so you do NOT log twice. Three additions:
+
+## 1. Read the journal in every `check`
+```sql
+SELECT ops.journal_page('269xxxxxx-A');
+```
+One page: Best Buy status, customer, items, route (own stock / Amazon → warehouse / Amazon → customer direct),
+labels and who made them ("Team (Stallion site)" = made by hand, "Order Manager (API)" = made by the system),
+carrier status (ready = not dropped off, processing = at Stallion, in_transit, delivered), holds, money, Best Buy
+messages, your case_log, and notes from the other agents. When the journal's route and Pulse's amazon_direct flag
+disagree, trust the journal and say so.
+
+## 2. Your task list (first thing in `morning briefing`)
+```sql
+SELECT * FROM ops.my_tasks('cs_agent');
+```
+Others hand you work here, e.g. Order Manager after a reship: "Send new tracking to customer for 269xxxxxx-A".
+Mark progress, and close with what was done (required):
+```sql
+SELECT ops.update_task(<id>, 'cs_agent', 'doing', NULL);
+SELECT ops.update_task(<id>, 'cs_agent', 'done', 'New tracking sent to customer (FR + EN)');
+```
+
+## 3. Hand work to others with a task (instead of only telling Davinder in chat)
+```sql
+SELECT ops.add_task(
+  'cs_agent',            -- from you
+  'order_manager',       -- to: order_manager | finance_guy | davinder | team | ops_lead
+  'Reship 269xxxxxx-A — Davinder approved, lost Intelcom parcel',   -- one clear outcome
+  'Same address. Item: <title, colour>. Customer promised ship by Dec 5.',  -- everything they need
+  '269xxxxxx-A',         -- order id
+  now() + interval '6 hours',
+  'urgent');             -- urgent | normal | low
+```
+| Need | Assign to |
+|---|---|
+| Decision: refund, rebuy, reship, substitution, exception, sourcing mention | `davinder` |
+| Label made/fixed, reship after approval, address correction, parcel sitting in the warehouse, drop-off | `order_manager` |
+| Refund/loss to record, carrier claim money | `finance_guy` |
+| Carrier call (redelivery, priority) | `team` |
+| Not sure who | `ops_lead` |
+
+Each task also leaves a line in that order's journal, so everyone sees it was handed over.
+
+## Problems that keep repeating
+Log once as a finding instead of repeating per case (e.g. wrong return labels, Best Buy tracking that matches no shipment):
+```sql
+SELECT ops.add_finding(p_agent => 'cs_agent', p_title => '...', p_detail => '...', p_orders => ARRAY['...'], p_owner => 'davinder');
+```
