@@ -147,6 +147,9 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
   the warehouse. Amazon-direct orders never get a Stallion label. Otherwise status 'blocked'. `override=true` forces one order.
 - Address correction (Davinder 2026-12-02): `ship_to` jsonb on a Best Buy row overrides only the named fields (e.g. {"postal_code":"N2C 0B4"}).
 - Reship (Davinder 2026-12-02): `reship=true` buys a replacement label for a SHIPPED/RECEIVED order (first label wrong), skips the existing-label guard and stock gate, then only updates tracking on Best Buy (OR23, no OR24); a refusal is recorded on the row.
+- Reship costs (Davinder 2026-12-03): a reship sends a 2nd parcel, so the order carries every cost twice: label (stallion_sync), product
+  (stock_cost: own_stock_cost at landed cost, source_ref `reship:<tracking>`) and packaging (packaging_cost: same recipe, `reship:<tracking>`).
+  Counted only with an earlier outbound label, from 2026-07-01; voided reship labels are zeroed. Shared SQL: src/lib/reship.ts.
 - Void (Davinder 2026-12-03): action `void` + stallion_shipment_id -> POST /shipments/{id}/void (Stallion allows voids up to ~21 days; refund after ~14 days). Only for labels Davinder names.
 - Holds: finance.order_holds kind 'hold' (never ship) or 'amazon' (needs Amazon link even if own-stock SKU). Release = released_at.
 - Auto-accept: every minute, all Best Buy orders WAITING_ACCEPTANCE get an 'accept' request (OR21). Toggle app_settings 'auto_accept'.

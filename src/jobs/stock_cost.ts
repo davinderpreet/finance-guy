@@ -5,11 +5,10 @@
 // If an Amazon link is confirmed later, the stock cost is set to 0 (never deleted) -- except mixed orders,
 // where own-stock lines keep their landed cost and the Amazon order covers the other lines.
 // Fully refunded own-stock orders get a restock_credit (item comes back; Davinder 2026-11-28).
-// Reship (Davinder 2026-12-03): a replacement label (ship_requests.reship, the journal's RESHIP marker) sends a
-// second unit from LDAS stock under the same order -> one more own_stock_cost at landed cost per reship label,
-// source_ref 'reship:<tracking>'. Only when an earlier outbound label exists (a real second parcel), from 2026-07-01.
-// A reshipped SKU without a landed cost posts nothing and is listed (reshipsNeedingCost) -- never an average.
+// Reship (Davinder 2026-12-03): one more own_stock_cost at landed cost per reship label (source_ref 'reship:<tracking>');
+// see lib/reship.ts. A reshipped SKU without a landed cost posts nothing and is listed (reshipsNeedingCost).
 import { db, setCursor, setError } from "../db.js";
+import { RESHIP_LINES_CTE, supersedeVoidedReships } from "../lib/reship.js";
 
 export async function run(args: string[]) {
   const pool = db(), dry = args.includes("--dry");
@@ -62,26 +61,7 @@ export async function run(args: string[]) {
       WHERE finance.cost_events.amount IS DISTINCT FROM EXCLUDED.amount OR finance.cost_events.is_estimate IS DISTINCT FROM EXCLUDED.is_estimate`);
     // Reship units: one more unit of every shipped line (or the reship's own ship_lines) at landed cost.
     const reshipSql = `
-      WITH rs AS (
-        SELECT DISTINCT ON (r.tracking_number) r.id, r.order_id, r.tracking_number, r.created_at, r.ship_lines
-        FROM finance.ship_requests r
-        WHERE r.reship AND r.action = 'buy' AND r.status = 'shipped' AND r.tracking_number IS NOT NULL
-          AND coalesce(r.source, 'bestbuy') = 'bestbuy' AND r.created_at >= '2026-07-01'
-          AND (EXISTS (SELECT 1 FROM finance.shipping_labels s WHERE s.bb_order_id = r.order_id AND NOT s.is_return
-                         AND s.tracking_number IS NOT NULL AND s.tracking_number <> r.tracking_number AND s.created_at < r.created_at)
-            OR EXISTS (SELECT 1 FROM finance.ship_requests q WHERE q.order_id = r.order_id AND q.action = 'buy' AND NOT q.reship
-                         AND q.status = 'shipped' AND q.tracking_number IS NOT NULL AND q.tracking_number <> r.tracking_number
-                         AND q.created_at < r.created_at))
-        ORDER BY r.tracking_number, r.id),
-      rl AS (
-        SELECT rs.order_id, rs.tracking_number, rs.created_at, x.sku, x.quantity
-        FROM rs CROSS JOIN LATERAL (
-          SELECT e->>'sku' sku, coalesce((e->>'quantity')::int, 1) quantity
-          FROM jsonb_array_elements(CASE WHEN jsonb_typeof(rs.ship_lines) = 'array' THEN rs.ship_lines ELSE '[]'::jsonb END) e
-          UNION ALL
-          SELECT i.sku, i.quantity FROM finance.v_order_lines i
-          WHERE i.order_id = rs.order_id AND i.quantity > 0
-            AND CASE WHEN jsonb_typeof(rs.ship_lines) = 'array' THEN jsonb_array_length(rs.ship_lines) ELSE 0 END = 0) x),
+      WITH ${RESHIP_LINES_CTE},
       priced AS (
         SELECT rl.*, (SELECT lc.unit_cost FROM finance.sku_landed_cost lc WHERE lc.sku = rl.sku
                       AND lc.effective_from <= rl.created_at::date ORDER BY lc.effective_from DESC LIMIT 1) landed
@@ -97,6 +77,7 @@ export async function run(args: string[]) {
     const reshipNoCost = (await c.query(`${reshipSql}
       SELECT order_id, tracking_number, array_agg(sku) FILTER (WHERE landed IS NULL) skus
       FROM priced GROUP BY order_id, tracking_number HAVING NOT bool_and(landed IS NOT NULL)`)).rows;
+    const reshipVoided = await c.query(supersedeVoidedReships("own_stock_cost"));
     const superseded = await c.query(`
       UPDATE finance.cost_events e SET amount = 0, note = 'superseded: Amazon link confirmed'
       WHERE e.event_type = 'own_stock_cost' AND e.source = 'stock' AND e.source_ref = 'stock' AND e.amount <> 0
@@ -126,7 +107,7 @@ export async function run(args: string[]) {
         AND NOT EXISTS (SELECT 1 FROM sku_unit u WHERE u.sku = i.sku)
         AND NOT EXISTS (SELECT 1 FROM finance.sku_landed_cost lc WHERE lc.sku = i.sku)
       GROUP BY 1 ORDER BY 2 DESC LIMIT 20`)).rows;
-    console.log("stock_cost", { posted: posted.rowCount, reshipUnits: reship.rowCount, reshipsNeedingCost: reshipNoCost, superseded: superseded.rowCount, restockCredits: restock.rowCount, skusNeedingCost: noCost });
+    console.log("stock_cost", { posted: posted.rowCount, reshipUnits: reship.rowCount, reshipVoided: reshipVoided.rowCount, reshipsNeedingCost: reshipNoCost, superseded: superseded.rowCount, restockCredits: restock.rowCount, skusNeedingCost: noCost });
     if (dry) await c.query("ROLLBACK"); else { await c.query("COMMIT"); await setCursor("stock_cost", new Date().toISOString()); }
   } catch (e: any) { await c.query("ROLLBACK"); await setError("stock_cost", String(e?.message ?? e)); throw e; }
   finally { c.release(); }
