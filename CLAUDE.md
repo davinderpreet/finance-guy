@@ -170,6 +170,10 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
   not delivered/voided; stores status/last event in `finance.label_tracking` (first_moved_at = first time off 'ready').
 - `v_dropoff_missing` = still 'ready' 24h+ (Stallion never received it = not dropped off). `v_at_stallion_not_scanned` = 'processing' 24h+ (at Stallion, carrier not scanned).
 - On demand: app_settings 'label_watch_now' = true or ["SE..."] -> ship_queue runs label_watch within a minute.
+- Scans (Davinder 2026-12-04, migration 032): /shipments/{id} has no scan history, so label_watch also reads GET /tracking/{tracking_number}.
+  src/lib/tracking.ts: first physical scan = `dropped_off_at`, first non-Stallion scan = `carrier_scan_at`, delivered scan = `delivered_at`
+  (real event times). Status: delivered > in_transit (carrier scan) > processing (Stallion scan only) > Stallion's own status.
+  `v_label_timeline` = hours label -> drop-off -> carrier -> delivered. Debug one label: `npm run job -- label_watch --dry --only SE...`.
 
 ### 11. ops_lead (Telegram bot) — Davinder 2026-12-03 — SWITCHED OFF same day (API cost). Ops Lead is chat-only (a Claude project).
 - Off: app_settings ops_lead_brief_time=false, telegram user not allowed; remove TELEGRAM_BOT_TOKEN on Railway to stop polling.
