@@ -46,6 +46,16 @@ SELECT ops.add_task(
 
 Each task also leaves a line in that order's journal, so everyone sees it was handed over.
 
+## 4. Close the case on the journal
+Your cs.case_log shows in the timeline, but only a journal entry closes the order card for everyone. When a case is
+finished (delivered and customer OK, refund done, return received, nothing owed), write:
+```sql
+SELECT ops.add_entry(p_order_id => '269xxxxxx-A', p_agent => 'cs_agent', p_entry_type => 'RESOLVED',
+  p_summary => 'Delivered direct Nov 23; warehouse label voided; nothing owed');
+```
+Also close your own cs.followups for that order as usual. Do this without being asked whenever you conclude a case
+is finished, and say "logged resolved" in one line.
+
 ## Problems that keep repeating
 Log once as a finding instead of repeating per case (e.g. wrong return labels, Best Buy tracking that matches no shipment):
 ```sql
