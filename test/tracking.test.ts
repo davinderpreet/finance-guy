@@ -45,3 +45,39 @@ test("label only / no tracking: keep Stallion status; voided always wins", () =>
   assert.equal(deriveStatus("processing", null), "processing");
   assert.equal(deriveStatus("voided", parseTracking(atStallion)), "voided");
 });
+
+// Real sequences from label_tracking.events, 2026-12-04.
+const ev = (pairs: [string, string][]) => ({ events: pairs.map(([at, description]) => ({ description, status: description, occurred_at: at })) });
+
+test("real: Intelcom tendered + received at Brampton = at Stallion, not with carrier", () => {
+  const t = parseTracking(ev([["2026-12-03T16:05:58-05:00", "Tendered for Delivery"], ["2026-12-03T16:45:29-05:00", "Received at Brampton ON, CA"]]));
+  assert.equal(t.stage, "at_stallion");
+  assert.equal(t.droppedOffAt, "2026-12-03T16:45:29-05:00");
+});
+
+test("real: pt.220 Unassigned only = still ready (not dropped off)", () => {
+  const t = parseTracking(ev([["2026-11-29T21:34:17-05:00", "Unassigned"]]));
+  assert.equal(t.stage, "ready");
+  assert.equal(deriveStatus("ready", t), "ready");
+});
+
+test("real: Intelcom full chain, carrier scan = Arrived at Terminal, not Stallion hub", () => {
+  const t = parseTracking(ev([
+    ["2026-11-28T08:00:00-05:00", "Label created"], ["2026-11-28T09:00:00-05:00", "Tendered for Delivery"],
+    ["2026-11-28T15:00:00-05:00", "Received at Mississauga ON, CA"], ["2026-11-28T20:00:00-05:00", "In-transit from Mississauga ON, CA"],
+    ["2026-11-29T03:00:00-05:00", "Arrived at Terminal Location"], ["2026-11-29T04:00:00-05:00", "Received from Prior Carrier"],
+    ["2026-11-30T14:00:00-05:00", "Delivered"]]));
+  assert.equal(t.droppedOffAt, "2026-11-28T15:00:00-05:00");
+  assert.equal(t.carrierScanAt, "2026-11-29T03:00:00-05:00");
+  assert.equal(t.deliveredAt, "2026-11-30T14:00:00-05:00");
+});
+
+test("real: pt.220 Stallion 'Processed' is Stallion; 'Assigned' is the carrier; Canada Post pickup is the carrier", () => {
+  const t = parseTracking(ev([["2026-12-01T10:00:00-05:00", "Unassigned"], ["2026-12-01T15:00:00-05:00", "Received at Mississauga ON, CA"],
+    ["2026-12-01T18:00:00-05:00", "Processed"], ["2026-12-01T19:00:00-05:00", "In-transit from Mississauga ON, CA"], ["2026-12-02T08:00:00-05:00", "Assigned"]]));
+  assert.equal(t.carrierScanAt, "2026-12-02T08:00:00-05:00");
+  const cp = parseTracking(ev([["2026-12-01T10:00:00-05:00", "Label printed, awaiting shipment"], ["2026-12-01T11:00:00-05:00", "Electronic information submitted by shipper"],
+    ["2026-12-01T15:00:00-05:00", "Received at Mississauga ON, CA"], ["2026-12-02T09:00:00-05:00", "Shipment picked up by Canada Post"]]));
+  assert.equal(cp.droppedOffAt, "2026-12-01T15:00:00-05:00");
+  assert.equal(cp.carrierScanAt, "2026-12-02T09:00:00-05:00");
+});

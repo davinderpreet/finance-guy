@@ -9,7 +9,7 @@
 // carrier_scan_at and delivered_at (real event times) and decide the status (see lib/tracking.ts). Migration 032.
 import { db, setCursor } from "../db.js";
 import { stallionConfigured, stallionGet } from "../lib/stallion.js";
-import { deriveStatus, parseTracking, type TrackSummary } from "../lib/tracking.js";
+import { deriveStatus, parseTracking, SCAN_RULES, type TrackSummary } from "../lib/tracking.js";
 
 const MAX_PER_RUN = Number(process.env.LABEL_WATCH_MAX ?? 600);
 const FINAL = ["delivered", "voided", "cancelled", "canceled", "returned"];
@@ -46,7 +46,7 @@ export async function run(args: string[]) {
     SELECT DISTINCT ON (c.stallion_shipment_id) c.*, t.status AS prev_status, t.first_moved_at, t.checked_at
     FROM c LEFT JOIN finance.label_tracking t USING (stallion_shipment_id)
     WHERE (coalesce(t.status, '') NOT IN (${FINAL.map((s) => `'${s}'`).join(",")})
-           OR (t.status = 'delivered' AND t.tracking_checked_at IS NULL))   -- one-time: real delivery/drop-off times
+           OR (t.status = 'delivered' AND coalesce(t.raw->>'scan_rules', '') <> '${SCAN_RULES}'))   -- once per rules version: real times
       AND ($1::text[] IS NULL OR c.tracking_number = ANY($1::text[]))
     ORDER BY c.stallion_shipment_id, c.created_at`, [only])).rows
     .sort((a: any, b: any) => (a.checked_at ? new Date(a.checked_at).getTime() : 0) - (b.checked_at ? new Date(b.checked_at).getTime() : 0))
@@ -66,7 +66,10 @@ export async function run(args: string[]) {
         if (!/ 404:/.test(String(e?.message))) console.error(`label_watch tracking ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
       }
       const status = deriveStatus(shipStatus, tr);
-      const ev = tr?.last ? { text: [tr.last.description ?? tr.last.status, tr.last.location].filter(Boolean).join(" — "), at: tr.last.at } : lastEvent(s);
+      const lastText = tr?.last ? (tr.last.description ?? tr.last.status ?? "") : "";
+      const ev = tr?.last
+        ? { text: tr.last.location && !lastText.includes(tr.last.location) ? `${lastText} — ${tr.last.location}` : lastText, at: tr.last.at }
+        : lastEvent(s);
       const carrier = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
       const isMoved = !["ready", "processing", "unknown", "voided", "cancelled", "canceled"].includes(status);
       if (isMoved && !r.first_moved_at) moved++;
@@ -87,17 +90,19 @@ export async function run(args: string[]) {
           last_event = coalesce(EXCLUDED.last_event, finance.label_tracking.last_event),
           last_event_at = coalesce(EXCLUDED.last_event_at, finance.label_tracking.last_event_at),
           -- real scan times beat "when we first noticed"
-          first_moved_at = coalesce($14::timestamptz, finance.label_tracking.first_moved_at, EXCLUDED.first_moved_at),
+          -- with scans, the scans decide (and correct earlier guesses); without, keep the first time we noticed
+          first_moved_at = CASE WHEN $17::boolean THEN coalesce($14::timestamptz, CASE WHEN $8::boolean THEN coalesce(finance.label_tracking.first_moved_at, now()) END)
+                                ELSE coalesce(finance.label_tracking.first_moved_at, EXCLUDED.first_moved_at) END,
           delivered_at = coalesce($15::timestamptz, finance.label_tracking.delivered_at, EXCLUDED.delivered_at),
           stallion_status = EXCLUDED.stallion_status,
           tracking_status = coalesce(EXCLUDED.tracking_status, finance.label_tracking.tracking_status),
-          dropped_off_at = coalesce(EXCLUDED.dropped_off_at, finance.label_tracking.dropped_off_at),
-          carrier_scan_at = coalesce(EXCLUDED.carrier_scan_at, finance.label_tracking.carrier_scan_at),
+          dropped_off_at = CASE WHEN $17::boolean THEN EXCLUDED.dropped_off_at ELSE finance.label_tracking.dropped_off_at END,
+          carrier_scan_at = CASE WHEN $17::boolean THEN EXCLUDED.carrier_scan_at ELSE finance.label_tracking.carrier_scan_at END,
           events = coalesce(EXCLUDED.events, finance.label_tracking.events),
           tracking_checked_at = coalesce(EXCLUDED.tracking_checked_at, finance.label_tracking.tracking_checked_at),
           checked_at = now(), raw = EXCLUDED.raw`,
         [r.stallion_shipment_id, r.tracking_number, r.bb_order_id, carrier, status, ev.text || null, ev.at, isMoved, r.created_at,
-         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, keys: Object.keys(s).slice(0, 60) }),
+         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, scan_rules: tr ? SCAN_RULES : null, keys: Object.keys(s).slice(0, 60) }),
          shipStatus, tr?.trackingStatus ?? null, tr?.droppedOffAt ?? null, tr?.carrierScanAt ?? null, tr?.deliveredAt ?? null,
          tr ? JSON.stringify(tr.events.slice(0, 40)) : null, !!tr]);
     } catch (e: any) {
