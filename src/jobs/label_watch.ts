@@ -4,8 +4,12 @@
 // (Stallion never received the parcel) 24h+ after purchase; v_at_stallion_not_scanned = Stallion has it ('processing')
 // but the carrier hasn't scanned it yet. Read-only on Stallion; safe to re-run.
 // On demand: app_settings 'label_watch_now' = true | ["SE...","SW..."] (picked up by ship_queue within a minute).
+// 2026-12-04 (Davinder: "properly fix so more accurate info"): /shipments/{id} has no scan history, so the status lagged and
+// last_event was always empty. Each label now also reads GET /tracking/{tracking_number}; the scans set dropped_off_at,
+// carrier_scan_at and delivered_at (real event times) and decide the status (see lib/tracking.ts). Migration 032.
 import { db, setCursor } from "../db.js";
 import { stallionConfigured, stallionGet } from "../lib/stallion.js";
+import { deriveStatus, parseTracking, type TrackSummary } from "../lib/tracking.js";
 
 const MAX_PER_RUN = Number(process.env.LABEL_WATCH_MAX ?? 600);
 const FINAL = ["delivered", "voided", "cancelled", "canceled", "returned"];
@@ -17,7 +21,7 @@ export function lastEvent(s: any): { text: string | null; at: string | null } {
   const lists = [s?.tracking_events, s?.events, s?.tracking?.events, s?.tracking_details, s?.history].filter(Array.isArray) as any[][];
   const ev = lists.flat().map((e) => ({
     text: first(e?.description, e?.message, e?.status_description, e?.status, e?.event) ?? null,
-    at: first(e?.datetime, e?.date, e?.created_at, e?.timestamp, e?.time) ?? null,
+    at: first(e?.occurred_at, e?.datetime, e?.date, e?.created_at, e?.timestamp, e?.time) ?? null,
   })).filter((e) => e.text);
   ev.sort((a, b) => (a.at && b.at ? new Date(b.at).getTime() - new Date(a.at).getTime() : 0));
   return ev[0] ?? { text: null, at: null };
@@ -41,47 +45,71 @@ export async function run(args: string[]) {
         AND r.status IN ('label_bought', 'shipped') AND r.updated_at > now() - interval '14 days')
     SELECT DISTINCT ON (c.stallion_shipment_id) c.*, t.status AS prev_status, t.first_moved_at, t.checked_at
     FROM c LEFT JOIN finance.label_tracking t USING (stallion_shipment_id)
-    WHERE coalesce(t.status, '') NOT IN (${FINAL.map((s) => `'${s}'`).join(",")})
+    WHERE (coalesce(t.status, '') NOT IN (${FINAL.map((s) => `'${s}'`).join(",")})
+           OR (t.status = 'delivered' AND t.tracking_checked_at IS NULL))   -- one-time: real delivery/drop-off times
       AND ($1::text[] IS NULL OR c.tracking_number = ANY($1::text[]))
     ORDER BY c.stallion_shipment_id, c.created_at`, [only])).rows
     .sort((a: any, b: any) => (a.checked_at ? new Date(a.checked_at).getTime() : 0) - (b.checked_at ? new Date(b.checked_at).getTime() : 0))
     .slice(0, MAX_PER_RUN);
 
-  let checked = 0, moved = 0, delivered = 0, failed = 0;
+  let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0;
   for (const r of rows) {
     try {
       const body = await stallionGet(`/shipments/${r.stallion_shipment_id}`);
       const s = body?.data?.data ?? body?.data ?? body ?? {};
-      const status = String(first(s.status, s.shipment_status) ?? "unknown").toLowerCase();
-      const ev = lastEvent(s);
+      const shipStatus = String(first(s.status, s.shipment_status) ?? "unknown").toLowerCase();
+      let tr: TrackSummary | null = null;
+      try {
+        tr = parseTracking(await stallionGet(`/tracking/${encodeURIComponent(r.tracking_number)}`));
+      } catch (e: any) {
+        trackFailed++;   // no scans yet can 404; keep the shipment status
+        if (!/ 404:/.test(String(e?.message))) console.error(`label_watch tracking ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
+      }
+      const status = deriveStatus(shipStatus, tr);
+      const ev = tr?.last ? { text: [tr.last.description ?? tr.last.status, tr.last.location].filter(Boolean).join(" — "), at: tr.last.at } : lastEvent(s);
       const carrier = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
       const isMoved = !["ready", "processing", "unknown", "voided", "cancelled", "canceled"].includes(status);
       if (isMoved && !r.first_moved_at) moved++;
       if (status === "delivered") delivered++;
       checked++;
-      if (dry) { console.log(`label_watch dry ${r.tracking_number}: ${status} ${ev.text ?? ""}`); continue; }
+      if (dry) { console.log(`label_watch dry ${r.tracking_number}: shipment=${shipStatus} tracking=${tr?.trackingStatus ?? "-"} -> ${status} | dropped ${tr?.droppedOffAt ?? "-"} carrier ${tr?.carrierScanAt ?? "-"} | ${ev.text ?? ""}\n  ${JSON.stringify(tr?.events ?? []).slice(0, 1500)}`); continue; }
       await db().query(`
         INSERT INTO finance.label_tracking (stallion_shipment_id, tracking_number, bb_order_id, carrier, status, last_event, last_event_at,
-          first_moved_at, delivered_at, label_created_at, checked_at, raw)
-        VALUES ($1::varchar,$2::varchar,$3::varchar,$4::varchar,$5::varchar,$6::text,$7::timestamptz, CASE WHEN $8::boolean THEN now() END, CASE WHEN $5::varchar='delivered' THEN coalesce($7::timestamptz, now()) END, $9::timestamptz, now(), $10::jsonb)
+          first_moved_at, delivered_at, label_created_at, checked_at, raw,
+          stallion_status, tracking_status, dropped_off_at, carrier_scan_at, events, tracking_checked_at)
+        VALUES ($1::varchar,$2::varchar,$3::varchar,$4::varchar,$5::varchar,$6::text,$7::timestamptz,
+          CASE WHEN $8::boolean THEN coalesce($14::timestamptz, now()) END,
+          CASE WHEN $5::varchar='delivered' THEN coalesce($15::timestamptz, $7::timestamptz, now()) END, $9::timestamptz, now(), $10::jsonb,
+          $11::varchar, $12::varchar, $13::timestamptz, $14::timestamptz, $16::jsonb, CASE WHEN $17::boolean THEN now() END)
         ON CONFLICT (stallion_shipment_id) DO UPDATE SET
           tracking_number = EXCLUDED.tracking_number, bb_order_id = coalesce(EXCLUDED.bb_order_id, finance.label_tracking.bb_order_id),
           carrier = coalesce(EXCLUDED.carrier, finance.label_tracking.carrier), status = EXCLUDED.status,
           last_event = coalesce(EXCLUDED.last_event, finance.label_tracking.last_event),
           last_event_at = coalesce(EXCLUDED.last_event_at, finance.label_tracking.last_event_at),
-          first_moved_at = coalesce(finance.label_tracking.first_moved_at, EXCLUDED.first_moved_at),
-          delivered_at = coalesce(finance.label_tracking.delivered_at, EXCLUDED.delivered_at),
+          -- real scan times beat "when we first noticed"
+          first_moved_at = coalesce($14::timestamptz, finance.label_tracking.first_moved_at, EXCLUDED.first_moved_at),
+          delivered_at = coalesce($15::timestamptz, finance.label_tracking.delivered_at, EXCLUDED.delivered_at),
+          stallion_status = EXCLUDED.stallion_status,
+          tracking_status = coalesce(EXCLUDED.tracking_status, finance.label_tracking.tracking_status),
+          dropped_off_at = coalesce(EXCLUDED.dropped_off_at, finance.label_tracking.dropped_off_at),
+          carrier_scan_at = coalesce(EXCLUDED.carrier_scan_at, finance.label_tracking.carrier_scan_at),
+          events = coalesce(EXCLUDED.events, finance.label_tracking.events),
+          tracking_checked_at = coalesce(EXCLUDED.tracking_checked_at, finance.label_tracking.tracking_checked_at),
           checked_at = now(), raw = EXCLUDED.raw`,
-        [r.stallion_shipment_id, r.tracking_number, r.bb_order_id, carrier, status, ev.text, ev.at, isMoved, r.created_at,
-         JSON.stringify({ status: s.status, keys: Object.keys(s).slice(0, 60) })]);
+        [r.stallion_shipment_id, r.tracking_number, r.bb_order_id, carrier, status, ev.text || null, ev.at, isMoved, r.created_at,
+         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, keys: Object.keys(s).slice(0, 60) }),
+         shipStatus, tr?.trackingStatus ?? null, tr?.droppedOffAt ?? null, tr?.carrierScanAt ?? null, tr?.deliveredAt ?? null,
+         tr ? JSON.stringify(tr.events.slice(0, 40)) : null, !!tr]);
     } catch (e: any) {
       failed++;
       console.error(`label_watch ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
     }
   }
-  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}`;
+  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}, no tracking ${trackFailed}`;
   console.log(`label_watch: ${msg}`);
   if (!dry) {
-    await setCursor("label_watch", msg, failed ? `${failed} lookups failed` : null);
+    const err = failed ? `${failed} lookups failed`
+      : checked && trackFailed === checked ? "every /tracking lookup failed: check the Stallion API token has the tracking:read scope" : null;
+    await setCursor("label_watch", msg, err);
   }
 }
