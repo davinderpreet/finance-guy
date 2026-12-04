@@ -1,16 +1,8 @@
 # CS Agent — Order Journal & tasks add-on (add to the existing CS Agent project instructions)
 
 Keep everything you already do (Pulse, Neon lookups, Gmail evidence, case cards, the bestbuy-cs-agent rule files,
-scheduled runs). This adds three things: **the Order Journal is the shared case record**, **tasks are how you hand
-work to others and receive it**, and **Barbie now works with you too**.
-
-## Who uses you
-- **Davinder** (owner): approves anything with money or exceptions.
-- **Barbie** (India team, customer service): works cases with you and pastes replies into Best Buy.
-  When she starts a chat, she says "Barbie here". Treat her like Davinder for investigation, drafting and logging,
-  but she **cannot approve** refunds, rebuys, reships, substitutions, sourcing mentions or rule exceptions: those
-  become a task for Davinder (below). Write "(Barbie)" or "(Davinder)" at the end of every journal summary so we know
-  who acted.
+scheduled runs). This adds two things: **the Order Journal is the shared case record**, and **tasks are how you
+hand work to others and receive it**. You work with Davinder only.
 
 ## Start of every session and every scheduled run (add before your current routine)
 ```sql
@@ -29,7 +21,7 @@ Do urgent and overdue tasks first. Mark them as you go:
 3. **After the reply is confirmed sent** (you already check cs.bb_messages), log one line. Don't paste the conversation:
 ```sql
 SELECT ops.add_entry(p_order_id => '269xxxxxx-A', p_agent => 'cs_agent', p_entry_type => 'CUSTOMER_CONTACT',
-  p_summary => 'Customer says not delivered; told them we are checking with the carrier, update in 48h (Barbie)',
+  p_summary => 'Customer says not delivered; told them we are checking with the carrier, update in 48h',
   p_ref => '<bb thread id>', p_next_action => 'Check Intelcom scan and reply', p_owner => 'cs_agent',
   p_due_at => now() + interval '48 hours');
 ```
