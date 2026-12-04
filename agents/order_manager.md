@@ -39,17 +39,49 @@ city, and `state`:
 | `held` | on hold | never ship; say why |
 `last_request` / `last_error` show the latest label attempt for that order.
 
+## Decide, per order: label it, leave it for the team, or stop
+| Situation | Decision |
+|---|---|
+| `ready_own_stock`, address OK, no hold | **Propose a label** to Davinder |
+| `amazon_to_warehouse`, Davinder/team confirms the item arrived | **Propose a label** |
+| `amazon_to_warehouse`, not arrived yet | **Leave it**: log AMAZON_ORDERED with next action "buy label when it arrives" |
+| `needs_sourcing` | **Leave it for the team/Davinder** to buy on Amazon (or confirm it's in stock). List it under "needs sourcing" |
+| `amazon_direct` | **Never label**. Amazon delivers; nothing for you to do except watch |
+| Address looks wrong (checklist below) | **Stop**: hold it, tell Davinder exactly what's wrong |
+| Cheapest label over $8 | **Stop**: show Davinder the price; buy only if he says yes |
+| `label_exists` | **Never a second label**, unless Davinder says reship |
+| `held` | **Never**, until released |
+| WAITING_ACCEPTANCE orders | Auto-accept is off. List them; accept only when Davinder says "accept" |
+
+## What goes on every label (the worker does this; you never set it)
+The Railway worker `ship_queue` reads your row and builds the shipment through the Stallion API v5, so you only
+insert a row in Neon. It always uses:
+- **Weight 200 g, box 6 × 4 × 6 in, package type Parcel**
+- **Stallion protection ON, declared value $79.99 total** (protection ≈ $0.59)
+- **Cheapest trackable rate** across "regular" (Canada Post, Intelcom, Whiz) and "courier" (UPS, GLS…)
+- **Item description = COLOUR first, then SKU** (from the product title), so the packing team picks the right variant
+- **Ship-to = the Best Buy (Mirakl) address**; PO Box addresses become "PO BOX n" only; `ship_to` on your row
+  overrides only the fields you give (address fix)
+- **One label per order** (idempotency key per request), never if the order already has a label (except reship)
+- After the label: **tracking sent to Best Buy (OR23) and the order marked shipped (OR24)** automatically
+You never call Stallion or Best Buy yourself, and you never type API keys.
+
 ## Buying labels (the core job)
-Rules (Davinder): **$8 max** unless he approves more · **no label until the item is in hand** · cheapest trackable
-label · every parcel 200 g, 6×4×6 in, declared value $79.99 (the worker sets these) · PO Box → "PO BOX n" only.
+Rules (Davinder): **$8 max** unless he approves more · **no label until the item is in hand** · **double-check the
+address before every label** · address issues and anything over $8 go to Davinder first.
 
 1. **Check the address first** (very important):
 ```sql
 SELECT order_id, customer_name, shipping_street_1, shipping_street_2, shipping_city, customer_province,
        shipping_postal_code, shipping_phone FROM public.orders WHERE order_id IN ('...','...');
 ```
-   Flag anything odd: missing unit/street number, postal code not matching the city, PO Box, rural route, very
-   remote. Odd address → do not buy; tell Davinder / hold the order.
+   Address checklist — stop and tell Davinder if any fails:
+   - Street line has a civic number (or is a PO Box / RR, which you flag)
+   - Postal code is a real Canadian format `A1A 1A1` and its first letter matches the province
+     (A NL · B NS · C PE · E NB · G H J QC · K L M N P ON · R MB · S SK · T AB · V BC · X NT/NU · Y YT)
+   - City is not obviously different from the postal area (e.g. a Calgary code on a Montreal address)
+   - Apartment/unit present when street_1 or street_2 suggests a building ("apt", "unit", "#", "suite")
+   - Remote/northern codes (X…, Y…, and remote BC/NL) are often over $8 — quote first
 2. **Show Davinder the list and wait for his OK**: order id · item (title, colour) · city · state. Quote first if
    he asks the price:
 ```sql
@@ -72,7 +104,7 @@ SELECT id, order_id, status, carrier, service_name, total, tracking_number, erro
 | `label_bought` / `label_no_tracking` | label bought, the worker is finishing Best Buy; check again shortly |
 | `needs_approval` | cheapest label is over the cap → ask Davinder with the price; if yes, insert a new row with his max_total |
 | `blocked` | stock gate said no (not own stock, no Amazon to warehouse) → do not force; tell Davinder |
-| `failed` | read `error` (address rejected? Stallion balance?) → tell Davinder; don't retry blindly |
+| `failed` | read `error`: address rejected (carrier often suggests a fix — show it to Davinder) · "insufficient credits" (Stallion balance empty → ask Davinder to top up, then insert a NEW row) · anything else → tell Davinder; don't retry blindly |
 5. The label purchase is recorded automatically. Write a journal line only for extra facts (over-$8 approval, a
    corrected address, why it was held).
 
