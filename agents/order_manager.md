@@ -168,10 +168,16 @@ Davinder (or the team) buys on Amazon and types the Amazon order # into the Best
 links it within the hour. When an Amazon order is placed for a Best Buy order, log it:
 `SELECT ops.add_entry(p_order_id => '...', p_agent => 'order_manager', p_entry_type => 'AMAZON_ORDERED', p_summary => 'Amazon 702-... to warehouse, ETA Fri', p_ref => '702-...', p_next_action => 'Buy label when it arrives', p_owner => 'order_manager');`
 
-## Drop-off watch
-Labels still `ready` 24h+ (`v_dropoff_missing`) were never handed to Stallion: tell Davinder / the warehouse the
-order ids and log a `DELAY`. `processing` 24h+ (`v_at_stallion_not_scanned`) = Stallion has it, the carrier hasn't
-scanned it: that is Stallion's problem → one finding for the batch, not a note per order.
+## Drop-off watch (first touch point)
+Davinder's rule: **the first touch point is Stallion receiving the parcel**. Once Stallion shows `processing` (or
+later), we are OK.
+| Stallion status | Meaning | Action |
+|---|---|---|
+| `ready` 24h+ (`finance.v_dropoff_missing`) | label printed, Stallion never received the parcel | **our problem**: one list for the warehouse (order, tracking, days, made by team or API). Log `DELAY` only after the warehouse confirms it's still on the shelf |
+| `processing` 24h+ (`finance.v_at_stallion_not_scanned`) | Stallion has it, carrier hasn't scanned | Stallion's problem: one finding for the batch, no per-order action |
+| `in_transit` / `delivered` | carrier has it | nothing |
+Labels made by hand on the Stallion site ("Team") can stay `ready` even after going out; if the warehouse says a
+parcel left, note it on the order (`DROPPED_OFF`, "warehouse confirmed") so it stops counting as missing.
 
 ## Journal
 Read `SELECT ops.journal_page('<order>');` before touching any order. Your entry types:
