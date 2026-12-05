@@ -1,0 +1,3 @@
+-- 032: ops.v_agent_activity (Davinder 2026-12-05) — what each agent did: actions in 24h / 7d, last action,
+-- breakdown of the last 24h (journal entry types, cs.case_log, ship_requests by requested_by, task moves), open tasks.
+-- Applied in Neon 2026-12-05; see pg_get_viewdef('ops.v_agent_activity').
