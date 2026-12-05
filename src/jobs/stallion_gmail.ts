@@ -5,6 +5,7 @@
 import { db, getCursor, setCursor, setError } from "../db.js";
 import { gmailConfigured, searchMessageIds, getMessage } from "../lib/gmail.js";
 import { parseStallionEmail } from "../lib/stallionEmail.js";
+import { stallionConfigured, stallionGet } from "../lib/stallion.js";
 
 const SOURCE = "stallion_gmail";
 const BASE_Q = 'from:stallionexpress.ca -subject:"sign-in code" -subject:"Credit Receipt" -subject:"Agreement"';
@@ -57,6 +58,28 @@ export async function run(args: string[]) {
              resolved_at = CASE WHEN EXCLUDED.last_email_at > coalesce(finance.stallion_cases.resolved_at, 'infinity') THEN NULL ELSE finance.stallion_cases.resolved_at END`,
           [e.kind, e.ref, e.tracking ?? lbl?.tracking_number ?? null, lbl?.sid ?? null, lbl?.bb_order_id ?? null, e.status, due,
            mail.date, e.detail, id]);
+      }
+    }
+    // Ship codes for shipments that got money back (claim payouts, refunds): claim emails only carry the ship code,
+    // and older labels were synced before ship_code was stored. Up to 100 lookups per run.
+    if (!dry && stallionConfigured()) {
+      const need = (await pool.query(`
+        SELECT DISTINCT t.shipment_id FROM finance.stallion_txns t
+        LEFT JOIN finance.shipping_labels s ON s.stallion_shipment_id::text = t.shipment_id
+        WHERE t.type IN ('claim_payout','shipment_refunded') AND t.shipment_id IS NOT NULL
+          AND (s.stallion_shipment_id IS NULL OR s.ship_code IS NULL) LIMIT 100`)).rows;
+      for (const { shipment_id } of need) {
+        try {
+          const b = await stallionGet(`/shipments/${shipment_id}`);
+          const sh = b?.data?.data ?? b?.data ?? b ?? {};
+          if (!sh.ship_code) continue;
+          const u = await pool.query(`UPDATE finance.shipping_labels SET ship_code=$2 WHERE stallion_shipment_id::text=$1`, [shipment_id, String(sh.ship_code)]);
+          if (!u.rowCount) await pool.query(
+            `INSERT INTO finance.shipping_labels (stallion_shipment_id, tracking_number, ship_code, created_at, raw)
+             VALUES ($1,$2,$3,$4,$5) ON CONFLICT (stallion_shipment_id) DO UPDATE SET ship_code=EXCLUDED.ship_code`,
+            [shipment_id, sh.tracking_code ?? null, String(sh.ship_code), sh.created_at ?? null,
+             JSON.stringify({ status: sh.status ?? null, total_paid: sh.total_paid ?? null, from: "stallion_gmail ship_code fill" })]);
+        } catch (e: any) { console.log(`stallion_gmail: ship_code for ${shipment_id}: ${String(e?.message ?? e).slice(0, 120)}`); }
       }
     }
     // Late links: labels synced after the email arrived.
