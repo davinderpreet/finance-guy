@@ -71,6 +71,7 @@ export interface Label {
   to_name: string | null;
   to_postal: string | null;
   status: string | null;
+  ship_code: string | null;   // Stallion's short code (e.g. 261102E05F) used in claim / postage / ops emails
 }
 
 // Verified against real v5 data (Nov 2026):
@@ -89,6 +90,7 @@ export function mapShipment(s: any): Label {
     to_name: first(to.name) ?? null,
     to_postal: first(to.postal_code) ?? null,
     status: first(s.status) ?? null,
+    ship_code: first(s.ship_code) ?? null,
   };
 }
 

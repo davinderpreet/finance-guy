@@ -35,8 +35,14 @@ export async function run(args: string[]) {
                   payments: 0, adjustments: 0, refunds: 0, topups: 0, events: 0 };
   let newest = cursor ?? new Date(since).toISOString();
   try {
+    // --txns-since=YYYY-MM-DD: only (re)read billing transactions into finance.stallion_txns (backfill for the Stallion Desk).
+    const txnsArg = args.find((a) => a.startsWith("--txns-since="));
+    const txnsOnly = !!txnsArg;
+    // First run after migration 034: backfill finance.stallion_txns from Jul 1 (ledger writes are idempotent).
+    const txnsEmpty = !(await pool.query("SELECT 1 FROM finance.stallion_txns LIMIT 1")).rowCount;
+    const txnSince = txnsArg ? ts(txnsArg.split("=")[1]!) : txnsEmpty ? Math.min(since, ts("2026-07-01")) : since;
     // 1) Shipments: who the label was for.
-    for await (const raw of stallionList("/shipments")) {
+    for await (const raw of (txnsOnly ? ([] as any[]) : stallionList("/shipments"))) {
       const l = mapShipment(raw);
       if (ts(l.created_at) < since) break;                                   // newest-first
       if (ts(l.created_at) > ts(newest)) newest = new Date(ts(l.created_at)).toISOString();
@@ -63,20 +69,26 @@ export async function run(args: string[]) {
       }
       if (!order) stats.unlinked++;
       await pool.query(
-        `INSERT INTO finance.shipping_labels (stallion_shipment_id, tracking_number, bb_order_id, is_return, label_cost, total_cost, created_at, raw)
-         VALUES ($1,$2,$3,$4,$5,$5,$6,$7)
+        `INSERT INTO finance.shipping_labels (stallion_shipment_id, tracking_number, bb_order_id, is_return, label_cost, total_cost, created_at, raw, ship_code)
+         VALUES ($1,$2,$3,$4,$5,$5,$6,$7,$8)
          ON CONFLICT (stallion_shipment_id) DO UPDATE SET tracking_number=EXCLUDED.tracking_number,
+           ship_code=COALESCE(EXCLUDED.ship_code, finance.shipping_labels.ship_code),
            bb_order_id=EXCLUDED.bb_order_id, is_return=EXCLUDED.is_return,
            label_cost=COALESCE(finance.shipping_labels.label_cost, EXCLUDED.label_cost), created_at=EXCLUDED.created_at`,
         [l.shipment_id, l.tracking, order, l.is_return, l.cost, l.created_at,
-         JSON.stringify({ status: l.status, order_ref: l.order_ref, to_postal: l.to_postal, total_paid: l.total_paid, tax: l.tax })]);
+         JSON.stringify({ status: l.status, order_ref: l.order_ref, to_postal: l.to_postal, total_paid: l.total_paid, tax: l.tax }), l.ship_code]);
     }
 
     // 2) Billing transactions: actual charges, adjustments, refunds, top-ups.
     for await (const raw of stallionList("/billing/transactions")) {
       const t = mapTransaction(raw);
-      if (ts(t.created_at) < since) break;
+      if (ts(t.created_at) < txnSince) break;
       const when = t.created_at ?? new Date().toISOString();
+      // Stallion Desk: keep every transaction as reported (void refunds and claim credits are matched per shipment).
+      await pool.query(`INSERT INTO finance.stallion_txns (id, shipment_id, type, category, action, subtotal, total, reason, created_at)
+                        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) ON CONFLICT (id) DO UPDATE SET total=EXCLUDED.total, reason=EXCLUDED.reason`,
+        [t.id, t.shipment_id, t.type, t.category, t.action, t.subtotal, t.total, t.reason, when]);
+      if (txnsOnly) continue;
       if (t.type === "credits_added" || (t.category === "payment" && !t.shipment_id)) {
         stats.topups++;
         await pool.query(`INSERT INTO finance.cash_movements (move_date, direction, category, amount, source_ref)
@@ -98,6 +110,7 @@ export async function run(args: string[]) {
         amount: signed, source: "stallion", source_ref: t.id, note: `${t.type}: ${t.reason ?? ""}`.slice(0, 200) }]);
     }
 
+    if (txnsOnly) { console.log("stallion_sync --txns-since", stats); return; }
     // 3a) A label re-linked to another order: zero the old order's label event (never delete).
     await pool.query(`
       UPDATE finance.cost_events e SET amount = 0, note = 'label moved to ' || coalesce(s.bb_order_id, 'no order')

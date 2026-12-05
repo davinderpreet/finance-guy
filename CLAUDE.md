@@ -188,3 +188,11 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - Every specialist starts each session with `SELECT * FROM ops.my_tasks('<agent>')`, then `ops.update_task(id, agent, 'doing'|'waiting'|'done'|'cancelled', result)`.
 - Closing needs a result; tasks on an order leave NOTE lines in that order's journal. Board: `ops.v_open_tasks`.
 - One instruction file per specialist (agents/<agent>.md), not one shared dump.
+
+### 13. Stallion Desk — Davinder 2026-12-05 (migration 034, agents/stallion_desk*.md)
+- Owns money between LDAS and Stallion after a label: void refunds, claims, returns at a branch, expiring postage, ops issues, adjustments.
+- `stallion_sync` now stores every billing transaction in `finance.stallion_txns` (first run backfills from Jul 1; `--txns-since=YYYY-MM-DD`
+  re-reads only transactions) and each label's `ship_code` (also filled by label_watch).
+- `stallion_gmail` (hourly, slow lane): hello@stallionexpress.ca emails → `finance.stallion_cases` (claim | return_pickup | storage_fee |
+  postage_expiring | ops_issue), parser `src/lib/stallionEmail.ts` (tested). `--backfill` re-reads from Jul 1, `--dry` prints.
+- Worklist `ops.v_stallion_desk` (void refund credit landed / missing after 16 days, claim credit, pickups, postage). `ops.resolve_stallion_case`.

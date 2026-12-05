@@ -57,6 +57,7 @@ export async function run(args: string[]) {
     try {
       const body = await stallionGet(`/shipments/${r.stallion_shipment_id}`);
       const s = body?.data?.data ?? body?.data ?? body ?? {};
+      if (s.ship_code && !dry) await db().query(`UPDATE finance.shipping_labels SET ship_code=$2 WHERE stallion_shipment_id::text=$1 AND ship_code IS DISTINCT FROM $2`, [String(r.stallion_shipment_id), String(s.ship_code)]).catch(() => {});
       const shipStatus = String(first(s.status, s.shipment_status) ?? "unknown").toLowerCase();
       let tr: TrackSummary | null = null;
       try {
