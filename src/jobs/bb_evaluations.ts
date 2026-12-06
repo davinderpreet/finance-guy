@@ -1,7 +1,7 @@
 // Best Buy seller reviews (Mirakl evaluations) -> cs.bb_evaluations — Davinder 2026-12-06, for the Reviews Agent.
 // Mirakl has no "list my evaluations" call for sellers, so we ask per order: OR51 GET /api/orders/{id}/evaluation
 // (404 = no review). Every 6 h (slow lane), up to EVAL_MAX orders per run:
-//   - orders shipped/received in the last 90 days never checked,
+//   - orders shipped/received since 2026-01-01 never checked (one-time history, newest first),
 //   - orders without a review re-checked every 12 h while < 60 days old (Best Buy asks ~1-3 weeks after delivery),
 //   - orders with a review re-checked every 3 days (edits, seller reply, removal).
 // Never touches the recovery_* fields the agents keep. A review that disappears gets gone_at (and counts as removed
@@ -14,7 +14,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export async function run(args: string[]) {
   const pool = db(), dry = args.includes("--dry");
-  const max = Number(process.env.EVAL_MAX ?? 400);
+  const max = Number(process.env.EVAL_MAX ?? 1000);
   const only = args.find((a) => a.startsWith("--only="))?.split("=")[1]?.split(",");
   const stats = { checked: 0, found: 0, new_reviews: 0, new_bad: 0, updated: 0, gone: 0, none: 0, not_found: 0, empty_200: 0, errors: 0 };
   const wlog = (event: string, detail: string) => pool.query(`INSERT INTO finance.worker_log (event, detail) VALUES ($1,$2)`, [event, detail.slice(0, 1000)]).catch(() => {});
@@ -30,10 +30,10 @@ export async function run(args: string[]) {
        FROM public.orders o
        LEFT JOIN cs.bb_evaluation_checks c ON c.order_id = o.order_id
        WHERE o.status IN ('SHIPPED','RECEIVED','CLOSED','REFUNDED','INCIDENT_OPEN','INCIDENT_CLOSED')
-         AND o.order_date > now() - interval '90 days'
-         AND (c.order_id IS NULL
+         AND o.order_date >= '2026-01-01'
+         AND ((c.order_id IS NULL)
               OR (NOT c.has_evaluation AND o.order_date > now() - interval '60 days' AND c.last_checked_at < now() - interval '12 hours')
-              OR (c.has_evaluation AND c.last_checked_at < now() - interval '3 days'))
+              OR (c.has_evaluation AND o.order_date > now() - interval '120 days' AND c.last_checked_at < now() - interval '3 days'))
        ORDER BY c.last_checked_at NULLS FIRST, o.order_date DESC
        LIMIT $1`, [max])).rows.map((r) => r.order_id);
 
