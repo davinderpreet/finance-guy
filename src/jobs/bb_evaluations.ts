@@ -16,7 +16,14 @@ export async function run(args: string[]) {
   const pool = db(), dry = args.includes("--dry");
   const max = Number(process.env.EVAL_MAX ?? 400);
   const only = args.find((a) => a.startsWith("--only="))?.split("=")[1]?.split(",");
-  const stats = { checked: 0, found: 0, new_reviews: 0, new_bad: 0, updated: 0, gone: 0, none: 0, errors: 0 };
+  const stats = { checked: 0, found: 0, new_reviews: 0, new_bad: 0, updated: 0, gone: 0, none: 0, not_found: 0, empty_200: 0, errors: 0 };
+  const wlog = (event: string, detail: string) => pool.query(`INSERT INTO finance.worker_log (event, detail) VALUES ($1,$2)`, [event, detail.slice(0, 1000)]).catch(() => {});
+  let sampled = false;
+  // Shop-level count from A01, to check the per-order results add up.
+  try {
+    const acct = await miraklGet(`/account`, {});
+    await wlog("bb_evaluations account", JSON.stringify({ evaluations_count: acct?.evaluations_count, grade: acct?.grade }));
+  } catch (e: any) { await wlog("bb_evaluations account FAILED", String(e?.message ?? e)); }
   try {
     const orders: string[] = only ?? (await pool.query(
       `SELECT o.order_id
@@ -37,7 +44,11 @@ export async function run(args: string[]) {
         ev = await miraklGet(`/orders/${encodeURIComponent(id)}/evaluation`, {});
       } catch (e: any) {
         const m = String(e?.message ?? e);
-        if (/ 404/.test(m)) ev = null; else { err = m.slice(0, 300); stats.errors++; }
+        if (/ 404/.test(m)) { ev = null; stats.not_found++; } else { err = m.slice(0, 300); stats.errors++; }
+      }
+      if (ev && ev.grade == null) {
+        stats.empty_200++;
+        if (!sampled) { sampled = true; await wlog("bb_evaluations sample 200 without grade", `${id} ${JSON.stringify(ev).slice(0, 800)}`); }
       }
       await sleep(250);
       if (dry) { console.log(`bb_evaluations dry ${id}`, err ?? (ev ? `${ev.grade}★ ${String(ev.comment ?? "").slice(0, 80)}` : "none")); continue; }
@@ -92,6 +103,7 @@ export async function run(args: string[]) {
         VALUES ($1, now(), true, NULL) ON CONFLICT (order_id) DO UPDATE SET last_checked_at = now(), has_evaluation = true, last_error = NULL`, [id]);
     }
     console.log("bb_evaluations", stats);
+    await wlog("bb_evaluations stats", JSON.stringify(stats));
     if (!dry) await setCursor(SOURCE, new Date().toISOString());
     if (stats.errors && stats.errors === stats.checked && stats.checked > 5) throw new Error(`every OR51 call failed (${stats.errors})`);
   } catch (e: any) {
