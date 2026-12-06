@@ -44,7 +44,7 @@ export async function run(args: string[]) {
         ev = await miraklGet(`/orders/${encodeURIComponent(id)}/evaluation`, {});
       } catch (e: any) {
         const m = String(e?.message ?? e);
-        if (/ 404/.test(m)) { ev = null; stats.not_found++; } else { err = m.slice(0, 300); stats.errors++; }
+        if (/ 404/.test(m)) { ev = null; stats.not_found++; if (stats.not_found <= 2) await wlog("bb_evaluations sample 404", `${id} ${m}`); } else { err = m.slice(0, 300); stats.errors++; }
       }
       if (ev && ev.grade == null) {
         stats.empty_200++;
