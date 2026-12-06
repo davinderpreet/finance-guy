@@ -196,3 +196,12 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - `stallion_gmail` (hourly, slow lane): hello@stallionexpress.ca emails → `finance.stallion_cases` (claim | return_pickup | storage_fee |
   postage_expiring | ops_issue), parser `src/lib/stallionEmail.ts` (tested). `--backfill` re-reads from Jul 1, `--dry` prints.
 - Worklist `ops.v_stallion_desk` (void refund credit landed / missing after 16 days, claim credit, pickups, postage). `ops.resolve_stallion_case`.
+
+### 14. Reviews Agent — Davinder 2026-12-06 (migration 035, agents/reviews_agent*.md)
+- `bb_evaluations` (every 6 h, slow lane): Mirakl OR51 GET /orders/{id}/evaluation per shipped/received order (90 days; re-check
+  no-review orders every 12 h while < 60 days old, reviewed ones every 3 days) → `cs.bb_evaluations` (+ `cs.bb_evaluation_checks`).
+  Never touches recovery_* fields. Review gone → gone_at (+ removed when a removal was in progress). New ≤3★ → journal NOTE, owner reviews_agent.
+  `EVAL_MAX` per run (default 400); `--only=ID,ID`, `--dry`.
+- `ops.update_review(order, agent, status, note, next_followup_at)`, worklist `ops.v_reviews_desk`, early warning `ops.v_review_risk`.
+- Best Buy policy (§6.2/§13): no unsolicited customer contact or feedback requests, no incentives, removal only via Best Buy criteria
+  or the customer's free consent after a fix in a customer-started thread. Agents only draft; Davinder sends.
