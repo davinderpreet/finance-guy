@@ -80,15 +80,15 @@ export async function run(args: string[]) {
       const name = [ev.customer_firstname, ev.customer_lastname].filter(Boolean).join(" ") || null;
       const r = await pool.query(
         `INSERT INTO cs.bb_evaluations (order_id, grade, comment, eval_date, last_updated_date, visible, assessments, reply,
-                                        customer_id, customer_name, raw, is_bad, first_seen_at, synced_at)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12, now(), now())
+                                        customer_id, customer_name, raw, first_seen_at, synced_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11, now(), now())
          ON CONFLICT (order_id) DO UPDATE SET grade = EXCLUDED.grade, comment = EXCLUDED.comment,
            last_updated_date = EXCLUDED.last_updated_date, visible = EXCLUDED.visible, assessments = EXCLUDED.assessments,
-           reply = EXCLUDED.reply, raw = EXCLUDED.raw, is_bad = EXCLUDED.is_bad, synced_at = now(), gone_at = NULL
+           reply = EXCLUDED.reply, raw = EXCLUDED.raw, synced_at = now(), gone_at = NULL
          RETURNING (xmax = 0) AS inserted`,
         [id, grade, ev.comment ?? null, ev.date ?? ev.date_created ?? null, ev.last_updated_date ?? null,
          ev.visible ?? null, JSON.stringify(ev.assessments ?? []), ev.reply ? JSON.stringify(ev.reply) : null,
-         ev.customer_id ?? null, name, JSON.stringify(ev), grade <= 3]);
+         ev.customer_id ?? null, name, JSON.stringify(ev)]);
       if (r.rows[0]?.inserted) {
         stats.new_reviews++;
         if (grade <= 3) {
