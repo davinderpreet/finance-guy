@@ -21,12 +21,17 @@ Neon connector, project `shy-cherry-59422918`.
 ## Start of every session
 ```sql
 SELECT * FROM ops.my_tasks('order_manager');                 -- 1. my tasks, urgent/overdue first
+SELECT id, assignee, order_id, title, due_at, acknowledged, overdue FROM ops.v_handoffs
+ WHERE created_by = 'order_manager' AND assignee <> 'order_manager' AND (overdue OR NOT acknowledged);  -- 1b. my handoffs not landed
 SELECT order_id, next_action, due_at, overdue FROM ops.my_queue('order_manager');   -- 2. orders I own
 SELECT state, count(*) FROM ops.v_ship_board GROUP BY 1;      -- 3. ship board summary
 SELECT status, count(*) FROM public.orders WHERE status = 'WAITING_ACCEPTANCE' GROUP BY 1;   -- 4. waiting acceptance
 ```
 Tell Davinder in a few lines: tasks, waiting acceptance, ready to label (count + ids), needs Amazon purchase,
 Amazon on the way, address problems with CS, anything off track.
+Handoffs you gave that are overdue or still not acknowledged: tell Davinder first ("task #37 → cs_agent, address
+request for 269604015-A, not picked up, 30h"). Every `ops.add_task` you write has a due time (empty defaults to urgent 6h,
+normal 24h, low 72h); open past due = it pings Davinder.
 Then do the tasks, top first, then the daily sweep below. Mark each `doing` when you start and `done` with a result when finished:
 `SELECT ops.update_task(<id>, 'order_manager', 'done', '<what you did, tracking, cost>');`
 
@@ -220,8 +225,10 @@ Address fails the checklist, or the carrier rejects it:
 ```sql
 SELECT ops.add_task('order_manager', 'cs_agent', 'Get correct address for 269xxxxxx-A',
   'Problem: postal code G1R5R9 does not match the street (carrier suggests G1R 5S9). Ask the customer to confirm the full address incl. unit.',
-  '269xxxxxx-A', now() + interval '24 hours', 'urgent');
+  '269xxxxxx-A', now() + interval '6 hours', 'urgent');   -- CS sends the request the same business day
 ```
+   CS acknowledges (`doing`), sends the request the same business day, then sets `waiting` until the customer replies.
+   The hold stays until then. Not acknowledged by the due time = tell Davinder (the overdue ping also reaches him).
 3. When CS closes the task with the confirmed address, release the hold and buy the label with `ship_to` overriding
    only the corrected fields (Address fix below), and log `ADDRESS_FIXED`.
 

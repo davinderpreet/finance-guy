@@ -14,14 +14,16 @@ carrier status (ready = not dropped off, processing = at Stallion, in_transit, d
 messages, your case_log, and notes from the other agents. When the journal's route and Pulse's amazon_direct flag
 disagree, trust the journal and say so.
 
-## 2. Your task list (first thing in `morning briefing`)
+## 2. Your task list (top of EVERY command, not only `morning briefing`)
 ```sql
 SELECT * FROM ops.my_tasks('cs_agent');
 ```
 Others hand you work here, e.g. Order Manager after a reship: "Send new tracking to customer for 269xxxxxx-A".
-Mark progress, and close with what was done (required):
+Acknowledge as soon as you pick a task up (`doing`), so the sender sees it landed; `waiting` when it waits on the customer;
+close with what was done (required). Open tasks past their due time ping Davinder:
 ```sql
-SELECT ops.update_task(<id>, 'cs_agent', 'doing', NULL);
+SELECT ops.update_task(<id>, 'cs_agent', 'doing', 'Picked up: drafting address request');
+SELECT ops.update_task(<id>, 'cs_agent', 'waiting', 'Address asked Dec 8, waiting on customer');
 SELECT ops.update_task(<id>, 'cs_agent', 'done', 'New tracking sent to customer (FR + EN)');
 ```
 
@@ -33,7 +35,7 @@ SELECT ops.add_task(
   'Reship 269xxxxxx-A — Davinder approved, lost Intelcom parcel',   -- one clear outcome
   'Same address. Item: <title, colour>. Customer promised ship by Dec 5.',  -- everything they need
   '269xxxxxx-A',         -- order id
-  now() + interval '6 hours',
+  now() + interval '6 hours',   -- always set a due time; if empty it defaults (urgent 6h, normal 24h, low 72h)
   'urgent');             -- urgent | normal | low
 ```
 | Need | Assign to |

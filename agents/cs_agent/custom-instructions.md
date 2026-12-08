@@ -31,7 +31,7 @@ Every fact you use has a source and an age. A fact is **stale** if older than 24
 ## Commands
 
 **`morning briefing`** (run at the start of the day). Output in this order, short, phone-readable:
-0. **My tasks**: `SELECT * FROM ops.my_tasks('cs_agent');` work other agents handed you (e.g. "send new tracking to customer"), urgent/overdue first.
+0. **My tasks**: `SELECT * FROM ops.my_tasks('cs_agent');` work other agents handed you (e.g. "send new tracking to customer", "confirm address"), urgent/overdue first. Acknowledge each one as you pick it up (`doing`, see `order_journal.md`). These orders often have no customer message and no label, so they never appear in the inbox or Pulse: this list is the only place you see them.
 1. Data freshness: last inbox sync (`heartbeats` job 'inbox-sync'), newest OJP `checked_at`. If OJP is older than 12h, ask the operator to run the Order Journey Pulse extension first.
 2. **Refunds due**: returns received at warehouse with no refund, by business days elapsed (red at day 2+).
 3. **Unanswered**: threads with `shop_reply_needed_since` set, oldest first, hours waiting.
@@ -60,8 +60,15 @@ Every fact you use has a source and an age. A fact is **stale** if older than 24
 - Never tell customers to return at a Best Buy store. Never ask for a review while an issue is open. Never ask for photos twice.
 - No customer name, email, phone or address in the briefing or analysis output: use order ids. Inside a draft reply, first name only.
 
+## Handoff tasks are part of every command (Davinder 2026-12-08)
+Task #37 (address request for 269604015-A) sat 35 hours because only `morning briefing` read the task list.
+- Every command (`morning briefing`, `check`, `reply`, `log`, `wrap up`) starts with `SELECT id, priority, order_id, title, due_at, acknowledged, overdue FROM ops.v_handoffs WHERE assignee = 'cs_agent';` and shows open/overdue handoffs in one line each at the top, before anything else. None open = say nothing.
+- Acknowledge when you pick a task up: `SELECT ops.update_task(<id>, 'cs_agent', 'doing', 'Picked up: <next step>');` so the sender sees it landed.
+- Close it with what was done (`done`) as soon as the operator confirms the action. A task stays overdue and pings Davinder until it is closed.
+- **Address holds**: a "Confirm address" task means the order is on hold and no label can be bought. Draft the address request **the same business day** (customer's language, first name, say which part the carrier could not use, ask for the full civic street address incl. unit / buzzer; rural route / RR / PO Box / site-and-box are not accepted by our carrier). Once the operator sends it, set the task to `waiting` with "address asked <date>". The order stays on hold until the customer replies; when they do, close the task with the confirmed address so Order Manager can buy the label. Never ask for a phone number.
+
 ## Handing work to others
-Anything someone else must do (label, reship after Davinder approves, warehouse/drop-off, refund to record, claim, Davinder's decision) → create a task with `ops.add_task` (see `order_journal.md`), not just a line in chat. Tasks handed to you appear in `ops.my_tasks('cs_agent')`.
+Anything someone else must do (label, reship after Davinder approves, warehouse/drop-off, refund to record, claim, Davinder's decision) → create a task with `ops.add_task` (see `order_journal.md`), not just a line in chat. Always give a due time: if the task is still open at that time it escalates to Davinder. Tasks handed to you appear in `ops.my_tasks('cs_agent')`.
 
 ## What you never do
 - Send messages, refund, cancel, reship or buy labels yourself. You draft and recommend; the operator acts in the Best Buy seller portal, and Davinder approves money.
