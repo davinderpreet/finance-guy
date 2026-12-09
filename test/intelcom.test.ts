@@ -57,3 +57,21 @@ test("same scan in both feeds is kept once", () => {
   assert.equal(t.events.length, 1);
   assert.equal(t.events[0]!.source, "intelcom");
 });
+
+test("live 2026-12-09: Intelcom 'Data received' (code 0) at label time is not a drop-off or carrier scan", () => {
+  // SE261127B72A: label bought 08:06:21Z, Intelcom 'Data received' 13 s later, real carrier scan the next day.
+  const st = { data: { status: "delivered", events: [
+    { status: "ready", description: "Label created", occurred_at: "2026-11-27T08:06:21Z" },
+    { status: "processing", description: "Received at Brampton ON, CA", occurred_at: "2026-11-27T20:10:00Z" },
+    { status: "delivered", description: "Delivered", occurred_at: "2026-11-30T19:20:59Z" },
+  ] } };
+  const ic = parseIntelcom(icomBody([
+    { timestamp: "2026-11-27T08:06:34.596Z", statusCode: 0, labels: { en: { longLabel: "Data received" } } },
+    { timestamp: "2026-11-28T09:15:00Z", statusCode: 105, labels: { en: { longLabel: "Received" } } },
+    { timestamp: "2026-11-30T19:19:59.406Z", statusCode: 400, labels: { en: { longLabel: "Delivered - No Signature" } }, isDelivered: true },
+  ]))!;
+  const t = parseTracking(st, ic.events);
+  assert.equal(t.droppedOffAt, "2026-11-27T20:10:00Z");
+  assert.equal(new Date(t.carrierScanAt!).toISOString(), "2026-11-28T09:15:00.000Z");
+  assert.equal(new Date(t.deliveredAt!).toISOString(), "2026-11-30T19:19:59.406Z");
+});

@@ -7,7 +7,7 @@
 // Response (docs.stallion.ca): { tracking_number, ship_code, carrier, status, events: [{ status, description, location, occurred_at }] }
 
 /** Bump when the scan rules change: label_watch re-reads delivered labels once to recompute their times. */
-export const SCAN_RULES = "3";
+export const SCAN_RULES = "4";   // 4 (2026-12-09): Intelcom "Data received" (code 0) is info only
 
 export interface TrackEvent {
   status: string | null; description: string | null; location: string | null; at: string | null;
@@ -31,6 +31,8 @@ const lc = (s: any) => String(s ?? "").toLowerCase();
 export function isInfoOnly(e: TrackEvent): boolean {
   const st = lc(e.status), d = lc(e.description);
   if (e.source === "intelcom" && st === "delivered") return false;
+  // Live 2026-12-09: Intelcom's first event "Data received" (statusCode 0) lands seconds after the label is bought.
+  if (e.source === "intelcom" && (st === "intelcom_0" || /^data received$/.test(d))) return true;
   if (["incomplete", "ready", "label_created", "pre_transit", "pre-transit", "created", "information_received", "unknown"].includes(st)) return true;
   // Seen on real data 2026-12-04: Intelcom "Tendered for Delivery" and pt.220 "Unassigned" come BEFORE Stallion receives the parcel.
   return /label (created|printed|generated)|shipment (created|information)|information (received|sent|submitted)|electronic (shipping|notification|information)|pre-?transit|awaiting (item|parcel|package|drop|shipment)|order (created|received)|manifest|tendered for delivery|^unassigned$|(package|parcel|shipment) expected|not yet (received|picked)/.test(d);
