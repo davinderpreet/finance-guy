@@ -44,7 +44,7 @@ export async function run(args: string[]) {
       FROM finance.ship_requests r
       WHERE r.stallion_shipment_id IS NOT NULL AND r.tracking_number IS NOT NULL
         AND r.status IN ('label_bought', 'shipped') AND r.updated_at > now() - interval '14 days')
-    SELECT DISTINCT ON (c.stallion_shipment_id) c.*, t.status AS prev_status, t.first_moved_at, t.checked_at
+    SELECT DISTINCT ON (c.stallion_shipment_id) c.*, t.status AS prev_status, t.first_moved_at, t.checked_at, t.raw->>'intelcom_at' AS icom_at
     FROM c LEFT JOIN finance.label_tracking t USING (stallion_shipment_id)
     WHERE (coalesce(t.status, '') NOT IN (${FINAL.map((s) => `'${s}'`).join(",")})
            OR (t.status = 'delivered' AND coalesce(t.raw->>'scan_rules', '') <> '${SCAN_RULES}'))   -- once per rules version: real times
@@ -56,7 +56,18 @@ export async function run(args: string[]) {
   let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0, icomRead = 0, icomFailed = 0, icomSkipped = 0;
   // Live 2026-12-09: intelcom.ca answered 7 calls in a row, then refused the next 306. Space calls out, and stop asking
   // for the rest of the run after 3 refusals in a row (Stallion's view still updates).
-  const icomGap = Number(process.env.INTELCOM_GAP_MS ?? 1500);
+  // Live again 07:44 UTC: Cloudflare 429 after 5 calls even 1.5 s apart, so Intelcom gets a small budget per run, spent on
+  // the labels where it matters: Stallion says "at hub" (processing) first, then in transit, then labels 12h+ still 'ready';
+  // never brand-new labels (Intelcom only has "Data received"). Least recently read first, so every label gets its turn.
+  const icomGap = Number(process.env.INTELCOM_GAP_MS ?? 12000);
+  const icomMax = Number(process.env.INTELCOM_MAX_PER_RUN ?? 20);
+  const rank: Record<string, number> = { processing: 0, in_transit: 1, ready: 2 };
+  const icomPick = new Set(rows
+    .filter((r: any) => r.prev_status !== "delivered" && isIntelcom(r.tracking_number, null)
+      && Date.now() - new Date(r.created_at).getTime() > 12 * 3600e3)
+    .sort((a: any, b: any) => (rank[a.prev_status] ?? 3) - (rank[b.prev_status] ?? 3)
+      || (a.icom_at ? new Date(a.icom_at).getTime() : 0) - (b.icom_at ? new Date(b.icom_at).getTime() : 0))
+    .slice(0, icomMax).map((r: any) => r.tracking_number));
   let icomStreak = 0, icomOff = false, icomErr: string | null = null, icomLast = 0;
   for (const r of rows) {
     try {
@@ -68,7 +79,8 @@ export async function run(args: string[]) {
       // 2026-12-09 (Davinder): Stallion's /tracking trails Intelcom's own site, so Intelcom labels also read intelcom.ca.
       let icom: TrackEvent[] = [];
       // Delivered labels (re-read once per SCAN_RULES version) don't need Intelcom: Stallion already has the delivery.
-      if (intelcomEnabled() && isIntelcom(r.tracking_number, carrierName) && r.prev_status !== "delivered") {
+      let icomAt: string | null = r.icom_at ?? null;
+      if (intelcomEnabled() && icomPick.has(r.tracking_number)) {
         if (icomOff) icomSkipped++;
         else {
           const wait = icomLast + icomGap - Date.now();
@@ -77,6 +89,7 @@ export async function run(args: string[]) {
           try {
             const ic = await fetchIntelcom(r.tracking_number);
             if (ic) { icom = ic.events; icomRead++; }
+            icomAt = new Date().toISOString();
             icomStreak = 0;
           } catch (e: any) {
             icomFailed++; icomStreak++;
@@ -131,7 +144,7 @@ export async function run(args: string[]) {
           tracking_checked_at = coalesce(EXCLUDED.tracking_checked_at, finance.label_tracking.tracking_checked_at),
           checked_at = now(), raw = EXCLUDED.raw`,
         [r.stallion_shipment_id, r.tracking_number, r.bb_order_id, carrier, status, ev.text || null, ev.at, isMoved, r.created_at,
-         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, scan_rules: tr ? SCAN_RULES : null, intelcom_events: icom.length, keys: Object.keys(s).slice(0, 60) }),
+         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, scan_rules: tr ? SCAN_RULES : null, intelcom_events: icom.length, intelcom_at: icomAt, keys: Object.keys(s).slice(0, 60) }),
          shipStatus, tr?.trackingStatus ?? null, tr?.droppedOffAt ?? null, tr?.carrierScanAt ?? null, tr?.deliveredAt ?? null,
          tr ? JSON.stringify(tr.events.slice(0, 40)) : null, !!tr]);
     } catch (e: any) {
