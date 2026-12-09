@@ -2,11 +2,13 @@
 // Writes ONLY to finance.*. Idempotent via finance.ingest_log.
 import { db, getCursor, setCursor, setError } from "../db.js";
 import { gmailConfigured, searchMessageIds, getMessage } from "../lib/gmail.js";
-import { parseOrderEmail, parseLegacyOrderEmail, parseRefundEmail, classify } from "../lib/amazonEmail.js";
+import { parseOrderEmail, parseLegacyOrderEmail, parseRefundEmail, classify, parseDeliveryEmail, DELIVERY_KINDS, type EmailKind } from "../lib/amazonEmail.js";
 import { splitTax, splitRefund, type Rate } from "../lib/tax.js";
 
 const SOURCE = "gmail_amazon";
-const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR payments-messages@amazon.ca OR shipment-tracking@amazon.ca)";
+const RETRY_MAX_DAYS = 45;
+const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR payments-messages@amazon.ca OR shipment-tracking@amazon.ca OR no-reply@amazon.ca)";
+// no-reply@ (2026-12-09): "Delivery estimate update" / "Delay in shipping" emails. Its other mail classifies as "other" and is skipped.
 
 export async function run(args: string[]) {
   if (!(await gmailConfigured())) { console.log("amazon_gmail: Gmail not connected yet (open the worker URL → Connect Gmail) — skipping"); return; }
@@ -16,16 +18,23 @@ export async function run(args: string[]) {
     (await pool.query("SELECT province, recoverable_pct, nonrecoverable_pct FROM finance.tax_rates")).rows
       .map((r) => [r.province, { recoverable_pct: Number(r.recoverable_pct), nonrecoverable_pct: Number(r.nonrecoverable_pct) }]),
   );
-  // A full re-read also happens while any message is marked 'retry' (set when a parser learns a new email format).
-  const backfill = args.includes("--backfill")
-    || !!(await pool.query("SELECT 1 FROM finance.ingest_log WHERE status = 'retry' LIMIT 1")).rowCount;
+  // Messages marked 'retry' (set when a parser learns a new email format) are re-read from the oldest one, never more
+  // than 45 days back (Davinder 2026-12-09: "don't backfill too much"). A full re-read only with --backfill.
+  const backfill = args.includes("--backfill");
+  const retryFrom: Date | null = (await pool.query(
+    "SELECT min(received_at) AS d FROM finance.ingest_log WHERE source = 'gmail_amazon' AND status = 'retry'")).rows[0]?.d ?? null;
   const cursor = backfill ? null : await getCursor(SOURCE);
   // Gmail 'after:' is day-granular; re-read 2 days, ingest_log de-dupes.
-  const since = cursor ? new Date(new Date(cursor).getTime() - 2 * 864e5) : new Date(process.env.BACKFILL_FROM ?? "2026-01-01");
+  let since = cursor ? new Date(new Date(cursor).getTime() - 2 * 864e5) : new Date(process.env.BACKFILL_FROM ?? "2026-01-01");
+  if (retryFrom && !backfill) {
+    const floor = new Date(Date.now() - RETRY_MAX_DAYS * 864e5);
+    const from = new Date(Math.max(new Date(retryFrom).getTime() - 864e5, floor.getTime()));
+    if (from < since) since = from;
+  }
   const q = `${SENDERS} after:${since.toISOString().slice(0, 10).replace(/-/g, "/")}`;
   console.log(`amazon_gmail q="${q}"${dry ? " (dry)" : ""}`);
 
-  const stats = { seen: 0, skipped: 0, orders: 0, refunds: 0, other: 0, failed: 0, taxMismatch: 0 };
+  const stats = { seen: 0, skipped: 0, orders: 0, refunds: 0, other: 0, delivery: 0, failed: 0, taxMismatch: 0 };
   let newest = cursor ?? since.toISOString();
   try {
     const ids: string[] = [];
@@ -44,7 +53,10 @@ export async function run(args: string[]) {
         received = m.date;
         if (m.date.toISOString() > newest) newest = m.date.toISOString();
         kind = classify(m.from, m.subject);
-        if (dry) { stats.other++; continue; }
+        if (dry) {
+          if (DELIVERY_KINDS.includes(kind as EmailKind)) console.log(`amazon_gmail dry ${kind}:`, JSON.stringify(parseDeliveryEmail(kind as EmailKind, m.text, m.subject, m.date)));
+          stats.other++; continue;
+        }
 
         if (kind === "order") {
           let parsed: any[] = parseOrderEmail(m.text);
@@ -117,10 +129,26 @@ export async function run(args: string[]) {
              VALUES ($1,'in','amazon_refund',$2,$3) ON CONFLICT (category, source_ref) DO NOTHING`, [m.date, r.total_refund, id]);
           stats.refunds++;
         } else {
-          const oid = (m.subject + " " + m.text).match(/\d{3}-\d{7}-\d{7}/)?.[0] ?? null;
+          const ev = DELIVERY_KINDS.includes(kind as EmailKind) ? parseDeliveryEmail(kind as EmailKind, m.text, m.subject, m.date) : null;
+          const oid = ev?.amazon_order_id ?? (m.subject + " " + m.text).match(/\d{3}-\d{7}-\d{7}/)?.[0] ?? null;
           ref = oid;
           if (oid && kind === "return_request") await pool.query("UPDATE finance.amazon_orders SET status='returned' WHERE amazon_order_id=$1", [oid]);
-          if (oid && kind === "shipped") await pool.query("UPDATE finance.amazon_orders SET status='shipped' WHERE amazon_order_id=$1 AND status='ordered'", [oid]);
+          if (oid && (kind === "shipped" || kind === "out_for_delivery" || kind === "delivery_attempted"))
+            await pool.query("UPDATE finance.amazon_orders SET status='shipped' WHERE amazon_order_id=$1 AND status='ordered'", [oid]);
+          // Delivery progress (Davinder 2026-12-09, 7-day rule): Amazon sends no "Delivered" email, so keep every
+          // out-for-delivery / attempted / delayed / new-ETA / payment-declined email as an event. View: finance.v_amazon_delivery.
+          {
+            if (ev) {
+              ref = ev.amazon_order_id;
+              await pool.query(
+                `INSERT INTO finance.amazon_delivery_events (message_id, amazon_order_id, kind, event_at, eta_text, eta_date, detail)
+                 VALUES ($1,$2,$3,$4,$5,$6,$7)
+                 ON CONFLICT (message_id) DO UPDATE SET amazon_order_id=EXCLUDED.amazon_order_id, kind=EXCLUDED.kind,
+                   eta_text=EXCLUDED.eta_text, eta_date=EXCLUDED.eta_date, detail=EXCLUDED.detail`,
+                [id, ev.amazon_order_id, ev.kind, m.date, ev.eta_text, ev.eta_date, ev.detail]);
+              stats.delivery++;
+            }
+          }
           stats.other++;
         }
         await logIngest(id, kind, "ok", ref, null, received);
