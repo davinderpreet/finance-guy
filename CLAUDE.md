@@ -84,6 +84,12 @@ Senders & parsing (verified on real emails):
 - `return@amazon.ca` `Refund issued` / `Your refund for` → `Order #...`, `Total refund* $18.07` → `amazon_refunds`.
 - `order-update@amazon.ca` `Return requested for order ...` → status=returned (no money yet).
 - `payments-update@amazon.ca` Payment declined → flag exception.
+- Delivery progress (Davinder 2026-12-09, 7-day rule; migration 038): Amazon.ca sends no "Delivered" email. Out for delivery
+  (shipment-tracking@), delivery attempted / Delivery update (order-update@), Delivery estimate update / Delay in shipping
+  (no-reply@) and Payment declined → `finance.amazon_delivery_events` (one row per Gmail message). `finance.v_amazon_delivery`:
+  probably_delivered = out for delivery 12h+ ago with no attempt after; payment_hold = declined in 10 days, still 'ordered'.
+  Feeds `ops.v_7day_breach` stages amazon_payment_hold / amazon_attempted / amazon_eta_late. Order id comes from the
+  "Order #" line first (Track-package URLs can carry another order's id).
 - Multiple orders can share one email; one order can span emails — key by Order #.
 - Regex first; on parse failure send body to Claude (structured JSON tool) and log `parser=llm`.
 - Every business purchase → `cash_movements(out, amazon_purchase)`; refund → `cash_movements(in, amazon_refund)`.

@@ -1,0 +1,100 @@
+[
+ {
+  "name": "out for delivery (Dec 8)",
+  "subject": "Out for delivery: \"Seagate Portable 2TB...\"",
+  "date": "2026-12-08T15:20:58Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\n    Your package is out for delivery!\nOrdered\n\nShipped\n\nOut for delivery\n\nDelivered\n\nArriving today 1 p.m. - 4 p.m.\n\nCustomer – Town, Ontario\n\nOrder #\n702-8520191-9334605\n\nTrack package\nhttps://www.amazon.ca/progress-tracker/package?_encoding=UTF8&orderId=702-8520191-9334605&packageIndex=0&vt=NOTIFICATIONS\n\n* Seagate Portable 2TB External Hard Drive\n  Quantity: 1\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "out_for_delivery",
+   "amazon_order_id": "702-8520191-9334605",
+   "eta_date": "2026-12-08",
+   "eta_text": "Arriving today 1 p.m. - 4 p.m.",
+   "detail": null
+  },
+  "from": "shipment-tracking@amazon.ca"
+ },
+ {
+  "name": "delivery attempted (Dec 8)",
+  "subject": "delivery attempted: \"Seagate Portable 2TB...\"",
+  "date": "2026-12-08T19:22:27Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\n    Your delivery was attempted\n\nDelivery attempted today at 2:21 p.m.\n\nCustomer – Town, Ontario\n\nOrder #\n702-8520191-9334605\n\nTrack package\nhttps://www.amazon.ca/progress-tracker/package?_encoding=UTF8&orderId=702-8520191-9334605&packageIndex=0&vt=NOTIFICATIONS\n\n* Seagate Portable 2TB External Hard Drive\n  Quantity: 1\n  184.99 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "delivery_attempted",
+   "amazon_order_id": "702-8520191-9334605",
+   "eta_date": null,
+   "eta_text": "Delivery attempted today at 2:21 p.m.",
+   "detail": null
+  },
+  "from": "order-update@amazon.ca"
+ },
+ {
+  "name": "payment declined (Dec 8)",
+  "subject": "Payment declined: Update your information so we can ship your order.",
+  "date": "2026-12-08T14:56:43Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\n    Your order is on hold because your payment was declined\n\nYour bank reported insufficient funds on the card ending in 0000\n\nCheck your balance or use a different payment method to avoid order cancellation.\n\nLDAS – Brampton, Ontario\n\nOrder #\n702-0791955-3473059\n\nView or edit order\nhttps://www.amazon.ca/your-orders/order-details?orderID=702-0791955-3473059\n\n* podoru for Magsafe Power Bank 10000mAh\n  Quantity: 1\n  35.99 CAD\n\nTotal\n40.67 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "payment_declined",
+   "amazon_order_id": "702-0791955-3473059",
+   "eta_date": null,
+   "eta_text": null,
+   "detail": "Your order is on hold because your payment was declined Your bank reported insufficient funds on the card ending in 0000"
+  },
+  "from": "payments-update@amazon.ca"
+ },
+ {
+  "name": "delivery update, delayed (Nov 30 03:36 UTC = Nov 29 Toronto)",
+  "subject": "Delivery update: “MoKo for iPad (A16) 11th...”",
+  "date": "2026-11-30T03:36:34Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\n    Your package is delayed\nOrdered\n\nShipped\n\nOut for delivery\n\nDelivered\n\nNow arriving tomorrow\n\nPreviously expected 29 November. We're sorry for the delay.\n\nCustomer – Town, Ontario\n\nOrder #\n702-4314854-3116222\n\nTrack package\nhttps://www.amazon.ca/progress-tracker/package?_encoding=UTF8&orderId=702-4314854-3116222&packageIndex=0&vt=NOTIFICATIONS\n\n* MoKo for iPad Case\n  Quantity: 1\n  17.99 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "delivery_delayed",
+   "amazon_order_id": "702-4314854-3116222",
+   "eta_date": "2026-11-30",
+   "eta_text": "Now arriving tomorrow",
+   "detail": "previously expected 29 November"
+  },
+  "from": "order-update@amazon.ca"
+ },
+ {
+  "name": "delivery estimate update (Dec 8)",
+  "subject": "Delivery estimate update for your Amazon order ‎#702-4089431-2853869‎",
+  "date": "2026-12-08T13:35:13Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\nYour Shipment is Delayed\nWe're encountering a delay in delivering your order. We'll send a confirmation when your items ship.\n\nOrdered\n\nShipped\n\nOut for delivery\n\nDelivered\n\nNow Arriving Thursday, December 10, 2026\n\nCustomer – Town, Ontario\n\nOrder #\n702-4089431-2853869\n\n* HYZUO Laptop Sleeve\n  Quantity: 1\n  40.99 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "eta_update",
+   "amazon_order_id": "702-4089431-2853869",
+   "eta_date": "2026-12-10",
+   "eta_text": "Now Arriving Thursday, December 10, 2026",
+   "detail": null
+  },
+  "from": "no-reply@amazon.ca"
+ },
+ {
+  "name": "delay in shipping, no date (Dec 4)",
+  "subject": "Delay in shipping your order ‎#702-0918291-1137023‎",
+  "date": "2026-12-04T04:08:04Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\nYour Shipment is Delayed\nWe're encountering a delay in delivering your order. We'll send a confirmation as soon as it ships and communicate the expected delivery date.\n\nOrdered\n\nShipped\n\nOut for delivery\n\nDelivered\n\nCustomer – Town, Ontario\n\nOrder #\n702-0918291-1137023\n\n* eufy Security 5-Piece Home Alarm Kit\n  Quantity: 1\n  169.99 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "ship_delay",
+   "amazon_order_id": "702-0918291-1137023",
+   "eta_date": null,
+   "eta_text": null,
+   "detail": null
+  },
+  "from": "no-reply@amazon.ca"
+ },
+ {
+  "name": "delivery update, 2 items, URL has another order id (Nov 12)",
+  "subject": "Delivery update: “ENLIK Dash Cam Front and...” and 1 more item",
+  "date": "2026-11-12T22:01:48Z",
+  "body": "Your Orders\n\nhttps://www.amazon.ca/gp/css/order-history?ref_=fed_yo_default\n\nYour Account\n\nhttps://www.amazon.ca/your-account?ref_=fed_ya_default\n\nBuy Again\n\nhttps://www.amazon.ca/gp/buyagain?ref_=fed_bia_default\n\n    Your package is delayed\nOrdered\n\nShipped\n\nOut for delivery\n\nDelivered\n\nNow arriving tomorrow\n\nPreviously expected 12 November. We're sorry for the delay.\n\nLDAS – Brampton, Ontario\n\nOrder #\n702-3628174-6731417\n\nTrack package\nhttps://www.amazon.ca/progress-tracker/package?_encoding=UTF8&orderId=702-8519764-8033805&packageIndex=0&vt=NOTIFICATIONS\n\n* 50W USB C Wall Charger Block\n  Quantity: 1\n  22.99 CAD\n\n* ENLIK Dash Cam\n  Quantity: 1\n  109.99 CAD\n\n©2026 Amazon.com, Inc. or its affiliates. Amazon and all related marks are trademarks of Amazon.com, Inc. or its affiliates.\n\nPrivacy Policy https://www.amazon.ca/gp/help/customer/display.html?nodeId=918814\n\nAmazon.ca",
+  "expect": {
+   "kind": "delivery_delayed",
+   "amazon_order_id": "702-3628174-6731417",
+   "eta_date": "2026-11-13",
+   "eta_text": "Now arriving tomorrow",
+   "detail": "previously expected 12 November"
+  },
+  "from": "order-update@amazon.ca"
+ }
+]

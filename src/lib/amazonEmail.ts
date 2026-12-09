@@ -95,7 +95,11 @@ export function parseRefundEmail(text: string): ParsedRefund | null {
   return { amazon_order_id: id, total_refund: money(amt[1]!) };
 }
 
-export type EmailKind = "order" | "refund" | "return_request" | "shipped" | "payment_declined" | "other";
+export type EmailKind = "order" | "refund" | "return_request" | "shipped" | "payment_declined"
+  | "out_for_delivery" | "delivery_attempted" | "delivery_delayed" | "eta_update" | "ship_delay" | "other";
+
+/** Kinds that only tell us where a parcel is (Davinder 2026-12-09: 7-day delivery rule). Stored in finance.amazon_delivery_events. */
+export const DELIVERY_KINDS: EmailKind[] = ["out_for_delivery", "delivery_attempted", "delivery_delayed", "eta_update", "ship_delay", "payment_declined"];
 export function classify(from: string, subject: string): EmailKind {
   const f = from.toLowerCase(), s = subject.toLowerCase();
   if (f.includes("auto-confirm@amazon.ca") && (s.startsWith("ordered") || s.startsWith("your amazon.ca order"))) return "order";
@@ -103,6 +107,72 @@ export function classify(from: string, subject: string): EmailKind {
   if (f.includes("payments-messages@amazon.ca") && s.startsWith("refund on order")) return "refund";
   if (s.startsWith("return requested")) return "return_request";
   if (f.includes("shipment-tracking@amazon.ca") && s.startsWith("shipped")) return "shipped";
+  if (f.includes("shipment-tracking@amazon.ca") && s.startsWith("out for delivery")) return "out_for_delivery";
+  if (f.includes("order-update@amazon.ca") && s.startsWith("delivery attempted")) return "delivery_attempted";
+  if (f.includes("order-update@amazon.ca") && s.startsWith("delivery update")) return "delivery_delayed";
+  if (f.includes("no-reply@amazon.ca") && s.startsWith("delivery estimate update")) return "eta_update";
+  if (f.includes("no-reply@amazon.ca") && s.startsWith("delay in shipping")) return "ship_delay";
   if (f.includes("payments-update@amazon.ca")) return "payment_declined";
   return "other";
+}
+
+// ---- Delivery progress emails (Davinder 2026-12-09) -------------------------------------------------------------
+// Amazon.ca sends no "Delivered" email for these orders. What it does send (real bodies, Dec 2026):
+//   Out for delivery (shipment-tracking@)      "Your package is out for delivery!" ... "Now arriving today 1:30 p.m. - 3:30 p.m."
+//   delivery attempted (order-update@)         "Your delivery was attempted" / "Delivery attempted today at 1:47 p.m."
+//   Delivery update (order-update@)            "Your package is delayed" / "Now arriving tomorrow" / "Previously expected 29 November."
+//   Delivery estimate update (no-reply@)       "Your Shipment is Delayed" / "Now Arriving Thursday, December 10, 2026"
+//   Delay in shipping your order (no-reply@)   "Your Shipment is Delayed" (no date)
+//   Payment declined (payments-update@)        "Your order is on hold because your payment was declined"
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const DAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+
+/** Calendar date (YYYY-MM-DD, America/Toronto) of the email. */
+export function torontoDate(d: Date): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Toronto", year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
+}
+const addDays = (ymd: string, n: number) => { const d = new Date(`${ymd}T12:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+
+/** "today" / "tomorrow" / "Thursday" / "Thursday, December 10, 2026" / "10 December" / "December 14 - December 21" -> latest date meant. */
+export function parseEtaDate(text: string, sent: Date): string | null {
+  const t = text.toLowerCase();
+  const base = torontoDate(sent);
+  const dated: string[] = [];
+  const year = Number(base.slice(0, 4));
+  const re = /(?:(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december)|(january|february|march|april|may|june|july|august|september|october|november|december)\s+(\d{1,2}))(?:,?\s+(\d{4}))?/g;
+  for (const m of t.matchAll(re)) {
+    const mon = MONTHS.indexOf(m[2] ?? m[3]!), day = Number(m[1] ?? m[4]);
+    let y = m[5] ? Number(m[5]) : year;
+    let ymd = `${y}-${String(mon + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+    if (!m[5] && ymd < addDays(base, -60)) ymd = `${y + 1}${ymd.slice(4)}`;   // "2 January" sent in December
+    dated.push(ymd);
+  }
+  if (dated.length) return dated.sort().at(-1)!;
+  if (/\btoday\b/.test(t)) return base;
+  if (/\btomorrow\b/.test(t)) return addDays(base, 1);
+  const wd = DAYS.findIndex((d) => new RegExp(`\\b${d}\\b`).test(t));
+  if (wd >= 0) {
+    const cur = new Date(`${base}T12:00:00Z`).getUTCDay();
+    return addDays(base, ((wd - cur + 7) % 7) || 7);
+  }
+  return null;
+}
+
+export interface DeliveryEvent { amazon_order_id: string; kind: EmailKind; eta_text: string | null; eta_date: string | null; detail: string | null }
+
+export function parseDeliveryEmail(kind: EmailKind, text: string, subject: string, sent: Date): DeliveryEvent | null {
+  // "Order #\n702-..." first: the Track-package URL can carry a different order id (seen on a 2-item delay email, Nov 2026).
+  const id = text.match(/Order #\s*\u200e?\s*(\d{3}-\d{7}-\d{7})/)?.[1] ?? (subject + "\n" + text).match(ORDER_ID)?.[0];
+  if (!id) return null;
+  const etaLine = text.split(/\r?\n/).map((l) => l.trim())
+    .find((l) => /^(now )?arriving\b/i.test(l) || /^delivery attempted\b/i.test(l)) ?? null;
+  const prev = text.match(/Previously expected ([^.\n]+)/i)?.[1] ?? null;
+  const reason = [...text.matchAll(/(Your order is on hold[^\n]*|Your bank reported[^\n]*)/gi)].map((m) => m[1]!.trim()).join(" ") || null;
+  const eta = etaLine && kind !== "delivery_attempted" ? parseEtaDate(etaLine.replace(/^(now )?arriving/i, ""), sent) : null;
+  return {
+    amazon_order_id: id, kind,
+    eta_text: etaLine,
+    eta_date: kind === "payment_declined" || kind === "ship_delay" ? null : eta,
+    detail: [prev ? `previously expected ${prev}` : null, reason].filter(Boolean).join("; ") || null,
+  };
 }
