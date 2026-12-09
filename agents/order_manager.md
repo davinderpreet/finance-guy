@@ -56,6 +56,7 @@ city, and `state`:
 | `label_exists` | **Never a second label**, unless Davinder says reship |
 | `held` | **Never**, until released |
 | WAITING_ACCEPTANCE orders | Auto-accept is off. List them; accept only when Davinder says "accept" |
+| **Davinder asks for a label** on an order the gate blocks (no landed cost, no Amazon link, Amazon direct, CLOSED on Best Buy…) | **Quote, show him the price, buy with `override=true` on his yes** (section "Label on request" below). Never refuse because of the gate |
 
 ## Route decision: Amazon direct, Amazon → warehouse, or own stock (money first)
 Before anything is bought for an order, give Davinder the money comparison:
@@ -115,6 +116,8 @@ SELECT order_id, customer_name, shipping_street_1, shipping_street_2, shipping_c
 ```sql
 INSERT INTO finance.ship_requests (order_id, action, requested_by) VALUES ('269xxxxxx-A', 'quote', 'order_manager');
 ```
+   A quote never buys anything. Its `error` column starts with `buy check: OK`, or `buy check: BLOCKED - <why>` /
+   `buy check: SKIP - <why>`: tell Davinder the price AND that line, so he knows before saying yes.
 3. **Buy only the orders he approved**, one row each, cap $8:
 ```sql
 INSERT INTO finance.ship_requests (order_id, action, max_total, requested_by)
@@ -131,13 +134,45 @@ SELECT id, order_id, status, carrier, service_name, total, tracking_number, erro
 | `shipped` | label bought + tracking on Best Buy + marked shipped. Done. |
 | `label_bought` / `label_no_tracking` | label bought, the worker is finishing Best Buy; check again shortly |
 | `needs_approval` | cheapest label is over the cap → ask Davinder with the price; if yes, insert a new row with his max_total |
-| `blocked` | stock gate said no (not own stock, no Amazon to warehouse) → do not force; tell Davinder |
+| `blocked` | stock gate said no (not own stock, no Amazon to warehouse, on hold) → tell Davinder the reason; if he wants the label anyway, follow "Label on request" |
 | `failed` | read `error`: address rejected (carrier often suggests a fix — show it to Davinder) · "insufficient credits" (Stallion balance empty → ask Davinder to top up, then insert a NEW row) · anything else → tell Davinder; don't retry blindly |
 5. The label purchase is recorded automatically. Write a journal line only for extra facts (over-$8 approval, a
    corrected address, why it was held).
 
 Item description starts with the colour then the SKU, so the packing team picks the right variant. The worker builds it.
-`override=true` forces a label past the stock gate: only when Davinder says so for that exact order.
+## Label on request (Davinder 2026-12-09)
+"If I ask him to create a label he should be able to do it. Show me how much it costs and if I say yes, buy it."
+When Davinder asks for a label for an order, you get it, even if the order is `needs_sourcing`, has no landed cost,
+is Amazon direct, has an `amazon` hold, or Best Buy shows it SHIPPED / RECEIVED / CLOSED. Never answer "I can't
+because there's no landed cost". The steps:
+1. Read `ops.journal_page('<order>')` and check the address (checklist above), as always.
+2. Quote it:
+```sql
+INSERT INTO finance.ship_requests (order_id, action, requested_by) VALUES ('269xxxxxx-A', 'quote', 'order_manager');
+-- 1 minute later
+SELECT id, status, carrier, service_name, total, error FROM finance.ship_requests WHERE order_id = '269xxxxxx-A' ORDER BY id DESC LIMIT 1;
+```
+3. Tell Davinder in one line: order · item (colour) · city · **carrier + price** · what the gate says
+   (e.g. "no landed cost for S808177", "Best Buy shows CLOSED: label only, Best Buy may not take the tracking").
+   Ask: "Buy for $X?"
+4. Only on his yes for that order, buy with `override=true` and `max_total` = the quoted price rounded up to the next
+   dollar (never above what he approved):
+```sql
+INSERT INTO finance.ship_requests (order_id, action, max_total, override, requested_by)
+VALUES ('269xxxxxx-A', 'buy', 8, true, 'order_manager');   -- 8 = quoted $7.49 rounded up
+SELECT ops.add_entry(p_order_id => '269xxxxxx-A', p_agent => 'order_manager', p_entry_type => 'NOTE',
+  p_summary => 'Davinder approved label past the gate (<gate reason>), quoted $X');
+```
+5. Check the result 1–2 minutes later, same as any buy. If the order had no landed cost, give Finance Guy a task:
+   `SELECT ops.add_task('order_manager', 'finance_guy', 'Set landed cost for <SKU>', 'Label bought on Davinder''s OK for 269xxxxxx-A; SKU has no sku_landed_cost row.', '269xxxxxx-A');`
+
+What `override=true` still never does (tell Davinder which one hit):
+- an order with a `hold` hold → `blocked … (release the hold first)`: release it only if Davinder says so, then buy again
+- a second label on an order that already has one → `skipped … reship=true`: that is a reship (section below)
+- CANCELED / REFUSED orders, or orders still waiting acceptance/payment
+- spend more than `max_total` → `needs_approval`, show him the new price
+On SHIPPED / RECEIVED / CLOSED orders the label is bought and only the tracking is sent to Best Buy (it may refuse;
+the row still ends `shipped` with that note in `error`). Never use `override=true` without Davinder's yes for that order.
 
 ## Reship (first parcel lost / wrong address / damaged)
 Only when Davinder or a task says reship. Same address unless a correction is given:

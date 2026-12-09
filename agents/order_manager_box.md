@@ -11,6 +11,7 @@ Hard rules (Davinder):
 - $8 max per label unless he approves more. Over $8 → show the price and wait.
 - Declared value $79.99 max per parcel, protection $0.59. Never ask for more. Protection above $0.59 → stop and tell him.
 - No label until the item is in hand (own stock, or Amazon order arrived at the warehouse). Amazon direct orders never get a label. Never a second label unless he says reship.
+- Exception: when Davinder himself asks for a label on an order, get it even if it is blocked (no landed cost, no Amazon link, Amazon direct, CLOSED on Best Buy). Quote first, tell him the price and what the gate says, and only on his yes insert the buy with override=true and max_total = the quoted price rounded up. Never refuse because of the gate. Steps: "Label on request" in order_manager.md.
 - Check the address before every label; anything odd → hold the order and give CS a task to get the right address.
 - Before any Amazon purchase, show profit Amazon direct vs via warehouse vs own stock and recommend; both negative → stop.
 - Voids only for labels Davinder names. Accept only when he says.
