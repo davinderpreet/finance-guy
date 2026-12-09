@@ -53,7 +53,11 @@ export async function run(args: string[]) {
     .sort((a: any, b: any) => (a.checked_at ? new Date(a.checked_at).getTime() : 0) - (b.checked_at ? new Date(b.checked_at).getTime() : 0))
     .slice(0, MAX_PER_RUN);
 
-  let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0, icomRead = 0, icomFailed = 0;
+  let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0, icomRead = 0, icomFailed = 0, icomSkipped = 0;
+  // Live 2026-12-09: intelcom.ca answered 7 calls in a row, then refused the next 306. Space calls out, and stop asking
+  // for the rest of the run after 3 refusals in a row (Stallion's view still updates).
+  const icomGap = Number(process.env.INTELCOM_GAP_MS ?? 1500);
+  let icomStreak = 0, icomOff = false, icomErr: string | null = null, icomLast = 0;
   for (const r of rows) {
     try {
       const body = await stallionGet(`/shipments/${r.stallion_shipment_id}`);
@@ -63,13 +67,23 @@ export async function run(args: string[]) {
       const carrierName = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
       // 2026-12-09 (Davinder): Stallion's /tracking trails Intelcom's own site, so Intelcom labels also read intelcom.ca.
       let icom: TrackEvent[] = [];
-      if (intelcomEnabled() && isIntelcom(r.tracking_number, carrierName)) {
-        try {
-          const ic = await fetchIntelcom(r.tracking_number);
-          if (ic) { icom = ic.events; icomRead++; }
-        } catch (e: any) {
-          icomFailed++;
-          console.error(`label_watch intelcom ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
+      // Delivered labels (re-read once per SCAN_RULES version) don't need Intelcom: Stallion already has the delivery.
+      if (intelcomEnabled() && isIntelcom(r.tracking_number, carrierName) && r.prev_status !== "delivered") {
+        if (icomOff) icomSkipped++;
+        else {
+          const wait = icomLast + icomGap - Date.now();
+          if (wait > 0) await new Promise((res) => setTimeout(res, wait));
+          icomLast = Date.now();
+          try {
+            const ic = await fetchIntelcom(r.tracking_number);
+            if (ic) { icom = ic.events; icomRead++; }
+            icomStreak = 0;
+          } catch (e: any) {
+            icomFailed++; icomStreak++;
+            icomErr ??= String(e?.message ?? e).slice(0, 120);
+            console.error(`label_watch intelcom ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
+            if (icomStreak >= 3) icomOff = true;
+          }
         }
       }
       let tr: TrackSummary | null = null;
@@ -125,7 +139,7 @@ export async function run(args: string[]) {
       console.error(`label_watch ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
     }
   }
-  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}, no tracking ${trackFailed}, intelcom read ${icomRead} failed ${icomFailed}`;
+  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}, no tracking ${trackFailed}, intelcom read ${icomRead} failed ${icomFailed}${icomOff ? ` (stopped after 3 refusals, skipped ${icomSkipped})` : ""}${icomErr ? `: ${icomErr}` : ""}`;
   console.log(`label_watch: ${msg}`);
   if (!dry) {
     const err = failed ? `${failed} lookups failed`
