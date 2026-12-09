@@ -7,9 +7,13 @@
 // Response (docs.stallion.ca): { tracking_number, ship_code, carrier, status, events: [{ status, description, location, occurred_at }] }
 
 /** Bump when the scan rules change: label_watch re-reads delivered labels once to recompute their times. */
-export const SCAN_RULES = "2";
+export const SCAN_RULES = "3";
 
-export interface TrackEvent { status: string | null; description: string | null; location: string | null; at: string | null; }
+export interface TrackEvent {
+  status: string | null; description: string | null; location: string | null; at: string | null;
+  /** 'intelcom' = read from intelcom.ca directly (always a carrier scan); unset = Stallion's /tracking feed. */
+  source?: "intelcom";
+}
 export interface TrackSummary {
   trackingStatus: string | null;
   events: TrackEvent[];           // newest first
@@ -26,13 +30,15 @@ const lc = (s: any) => String(s ?? "").toLowerCase();
 /** Events that only mean "a label exists" — nobody has touched the parcel yet. */
 export function isInfoOnly(e: TrackEvent): boolean {
   const st = lc(e.status), d = lc(e.description);
+  if (e.source === "intelcom" && st === "delivered") return false;
   if (["incomplete", "ready", "label_created", "pre_transit", "pre-transit", "created", "information_received", "unknown"].includes(st)) return true;
   // Seen on real data 2026-12-04: Intelcom "Tendered for Delivery" and pt.220 "Unassigned" come BEFORE Stallion receives the parcel.
-  return /label (created|printed|generated)|shipment (created|information)|information (received|sent|submitted)|electronic (shipping|notification|information)|pre-?transit|awaiting (item|parcel|package|drop|shipment)|order (created|received)|manifest|tendered for delivery|^unassigned$/.test(d);
+  return /label (created|printed|generated)|shipment (created|information)|information (received|sent|submitted)|electronic (shipping|notification|information)|pre-?transit|awaiting (item|parcel|package|drop|shipment)|order (created|received)|manifest|tendered for delivery|^unassigned$|(package|parcel|shipment) expected|not yet (received|picked)/.test(d);
 }
 
 /** Scans done by Stallion itself (parcel received / processed at a Stallion location), before a carrier has it. */
 export function isStallionScan(e: TrackEvent): boolean {
+  if (e.source === "intelcom") return false;   // Intelcom's own scans are carrier scans by definition
   const st = lc(e.status), d = lc(e.description);
   if (["processing", "received", "received_at_stallion", "at_stallion"].includes(st)) return true;
   // Real Stallion chain (Dec 2026): "Received at Brampton ON, CA" (drop-off) > "Received at Mississauga ON, CA" (hub) > "Processed" >
@@ -47,7 +53,18 @@ export function isDelivered(e: TrackEvent): boolean {
   return /\bdelivered\b/.test(d) && !/out for delivery|attempt|not delivered|undeliver|delivery (failed|exception)|to be delivered|will be delivered/.test(d);
 }
 
-export function parseTracking(body: any): TrackSummary {
+/** Same event seen in both feeds (Stallion relays Intelcom scans): keep one, preferring Intelcom's copy. */
+function dedupe(events: TrackEvent[]): TrackEvent[] {
+  const seen = new Map<string, TrackEvent>();
+  for (const e of events) {
+    const k = `${e.at ? Math.round(new Date(e.at).getTime() / 60000) : "?"}|${lc(e.description).replace(/\W+/g, "").slice(0, 40)}`;
+    if (!seen.has(k) || e.source === "intelcom") seen.set(k, e);
+  }
+  return [...seen.values()];
+}
+
+/** `extra` = events from the carrier's own site (Intelcom), merged with Stallion's feed. */
+export function parseTracking(body: any, extra: TrackEvent[] = []): TrackSummary {
   const t = body?.data?.data ?? body?.data ?? body ?? {};
   const lists = [t?.events, t?.tracking_events, t?.tracking?.events, t?.history].filter(Array.isArray) as any[][];
   const events: TrackEvent[] = lists.flat().map((e: any) => ({
@@ -58,6 +75,8 @@ export function parseTracking(body: any): TrackSummary {
       : first(e?.location) ?? null,
     at: first(e?.occurred_at, e?.datetime, e?.date, e?.created_at, e?.timestamp, e?.time) ?? null,
   })).filter((e) => e.description || e.status);
+  const merged: TrackEvent[] = dedupe([...events.splice(0), ...extra]);
+  events.push(...merged);
   const ts = (e: TrackEvent) => (e.at ? new Date(e.at).getTime() : NaN);
   events.sort((a, b) => (isNaN(ts(b)) ? -1 : isNaN(ts(a)) ? 1 : ts(b) - ts(a)));   // newest first, undated last
   const asc = [...events].reverse().filter((e) => e.at);

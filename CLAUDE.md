@@ -174,6 +174,11 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
   src/lib/tracking.ts: first physical scan = `dropped_off_at`, first non-Stallion scan = `carrier_scan_at`, delivered scan = `delivered_at`
   (real event times). Status: delivered > in_transit (carrier scan) > processing (Stallion scan only) > Stallion's own status.
   `v_label_timeline` = hours label -> drop-off -> carrier -> delivered. Debug one label: `npm run job -- label_watch --dry --only SE...`.
+- Intelcom direct (Davinder 2026-12-09): Stallion's /tracking trails Intelcom's own site (269383014-A sat at "Received at Mississauga"
+  while intelcom.ca showed it moving). Intelcom labels (SE..., or carrier contains intelcom) also read the public JSON
+  `GET https://intelcom.ca/cfworker/v3/tracking/{id}/` (src/lib/intelcom.ts, no auth). Those events are merged into the Stallion list
+  (source 'intelcom' = always a carrier scan; duplicates kept once). Failure = Stallion view only. Off: env INTELCOM_TRACKING=false.
+  SCAN_RULES 3.
 
 ### 11. ops_lead (Telegram bot) — Davinder 2026-12-03 — SWITCHED OFF same day (API cost). Ops Lead is chat-only (a Claude project).
 - Off: app_settings ops_lead_brief_time=false, telegram user not allowed; remove TELEGRAM_BOT_TOKEN on Railway to stop polling.

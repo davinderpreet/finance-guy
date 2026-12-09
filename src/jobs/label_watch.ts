@@ -9,7 +9,8 @@
 // carrier_scan_at and delivered_at (real event times) and decide the status (see lib/tracking.ts). Migration 032.
 import { db, setCursor } from "../db.js";
 import { stallionConfigured, stallionGet } from "../lib/stallion.js";
-import { deriveStatus, parseTracking, SCAN_RULES, type TrackSummary } from "../lib/tracking.js";
+import { deriveStatus, parseTracking, SCAN_RULES, type TrackEvent, type TrackSummary } from "../lib/tracking.js";
+import { fetchIntelcom, intelcomEnabled, isIntelcom } from "../lib/intelcom.js";
 
 const MAX_PER_RUN = Number(process.env.LABEL_WATCH_MAX ?? 600);
 const FINAL = ["delivered", "voided", "cancelled", "canceled", "returned"];
@@ -52,26 +53,39 @@ export async function run(args: string[]) {
     .sort((a: any, b: any) => (a.checked_at ? new Date(a.checked_at).getTime() : 0) - (b.checked_at ? new Date(b.checked_at).getTime() : 0))
     .slice(0, MAX_PER_RUN);
 
-  let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0;
+  let checked = 0, moved = 0, delivered = 0, failed = 0, trackFailed = 0, icomRead = 0, icomFailed = 0;
   for (const r of rows) {
     try {
       const body = await stallionGet(`/shipments/${r.stallion_shipment_id}`);
       const s = body?.data?.data ?? body?.data ?? body ?? {};
       if (s.ship_code && !dry) await db().query(`UPDATE finance.shipping_labels SET ship_code=$2 WHERE stallion_shipment_id::text=$1 AND ship_code IS DISTINCT FROM $2`, [String(r.stallion_shipment_id), String(s.ship_code)]).catch(() => {});
       const shipStatus = String(first(s.status, s.shipment_status) ?? "unknown").toLowerCase();
+      const carrierName = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
+      // 2026-12-09 (Davinder): Stallion's /tracking trails Intelcom's own site, so Intelcom labels also read intelcom.ca.
+      let icom: TrackEvent[] = [];
+      if (intelcomEnabled() && isIntelcom(r.tracking_number, carrierName)) {
+        try {
+          const ic = await fetchIntelcom(r.tracking_number);
+          if (ic) { icom = ic.events; icomRead++; }
+        } catch (e: any) {
+          icomFailed++;
+          console.error(`label_watch intelcom ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
+        }
+      }
       let tr: TrackSummary | null = null;
       try {
-        tr = parseTracking(await stallionGet(`/tracking/${encodeURIComponent(r.tracking_number)}`));
+        tr = parseTracking(await stallionGet(`/tracking/${encodeURIComponent(r.tracking_number)}`), icom);
       } catch (e: any) {
         trackFailed++;   // no scans yet can 404; keep the shipment status
         if (!/ 404:/.test(String(e?.message))) console.error(`label_watch tracking ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
+        if (icom.length) tr = parseTracking({}, icom);   // Intelcom alone still tells us where it is
       }
       const status = deriveStatus(shipStatus, tr);
       const lastText = tr?.last ? (tr.last.description ?? tr.last.status ?? "") : "";
       const ev = tr?.last
         ? { text: tr.last.location && !lastText.includes(tr.last.location) ? `${lastText} — ${tr.last.location}` : lastText, at: tr.last.at }
         : lastEvent(s);
-      const carrier = first(s.carrier, s.postage_type, s.rate?.carrier, s.service) ?? null;
+      const carrier = carrierName;
       const isMoved = !["ready", "processing", "unknown", "voided", "cancelled", "canceled"].includes(status);
       if (isMoved && !r.first_moved_at) moved++;
       if (status === "delivered") delivered++;
@@ -103,7 +117,7 @@ export async function run(args: string[]) {
           tracking_checked_at = coalesce(EXCLUDED.tracking_checked_at, finance.label_tracking.tracking_checked_at),
           checked_at = now(), raw = EXCLUDED.raw`,
         [r.stallion_shipment_id, r.tracking_number, r.bb_order_id, carrier, status, ev.text || null, ev.at, isMoved, r.created_at,
-         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, scan_rules: tr ? SCAN_RULES : null, keys: Object.keys(s).slice(0, 60) }),
+         JSON.stringify({ status: s.status, tracking_status: tr?.trackingStatus ?? null, scan_rules: tr ? SCAN_RULES : null, intelcom_events: icom.length, keys: Object.keys(s).slice(0, 60) }),
          shipStatus, tr?.trackingStatus ?? null, tr?.droppedOffAt ?? null, tr?.carrierScanAt ?? null, tr?.deliveredAt ?? null,
          tr ? JSON.stringify(tr.events.slice(0, 40)) : null, !!tr]);
     } catch (e: any) {
@@ -111,7 +125,7 @@ export async function run(args: string[]) {
       console.error(`label_watch ${r.tracking_number}: ${String(e?.message ?? e).slice(0, 200)}`);
     }
   }
-  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}, no tracking ${trackFailed}`;
+  const msg = `checked ${checked}/${rows.length}, newly moving ${moved}, delivered ${delivered}, errors ${failed}, no tracking ${trackFailed}, intelcom read ${icomRead} failed ${icomFailed}`;
   console.log(`label_watch: ${msg}`);
   if (!dry) {
     const err = failed ? `${failed} lookups failed`
