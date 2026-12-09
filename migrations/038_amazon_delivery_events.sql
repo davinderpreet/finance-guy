@@ -38,7 +38,8 @@ SELECT e.amazon_order_id,
   LEFT JOIN finance.amazon_orders a USING (amazon_order_id)
  GROUP BY e.amazon_order_id, a.status;
 
--- Re-read recent Amazon mail that was logged before these kinds existed (amazon_gmail re-reads 'retry' rows).
+-- Re-read recent Amazon mail that was logged before these kinds existed (amazon_gmail re-reads 'retry' rows, max 45 days back).
+-- Run this UPDATE only once the amazon_gmail code from PR #6 is deployed: older code re-reads all mail since Jan 1 on 'retry'.
 UPDATE finance.ingest_log SET status = 'retry'
  WHERE source = 'gmail_amazon' AND status = 'ok' AND kind IN ('other', 'payment_declined')
    AND received_at > now() - interval '45 days';

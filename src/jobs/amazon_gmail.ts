@@ -6,6 +6,7 @@ import { parseOrderEmail, parseLegacyOrderEmail, parseRefundEmail, classify, par
 import { splitTax, splitRefund, type Rate } from "../lib/tax.js";
 
 const SOURCE = "gmail_amazon";
+const RETRY_MAX_DAYS = 45;
 const SENDERS = "from:(auto-confirm@amazon.ca OR return@amazon.ca OR order-update@amazon.ca OR payments-update@amazon.ca OR payments-messages@amazon.ca OR shipment-tracking@amazon.ca OR no-reply@amazon.ca)";
 // no-reply@ (2026-12-09): "Delivery estimate update" / "Delay in shipping" emails. Its other mail classifies as "other" and is skipped.
 
@@ -17,12 +18,19 @@ export async function run(args: string[]) {
     (await pool.query("SELECT province, recoverable_pct, nonrecoverable_pct FROM finance.tax_rates")).rows
       .map((r) => [r.province, { recoverable_pct: Number(r.recoverable_pct), nonrecoverable_pct: Number(r.nonrecoverable_pct) }]),
   );
-  // A full re-read also happens while any message is marked 'retry' (set when a parser learns a new email format).
-  const backfill = args.includes("--backfill")
-    || !!(await pool.query("SELECT 1 FROM finance.ingest_log WHERE status = 'retry' LIMIT 1")).rowCount;
+  // Messages marked 'retry' (set when a parser learns a new email format) are re-read from the oldest one, never more
+  // than 45 days back (Davinder 2026-12-09: "don't backfill too much"). A full re-read only with --backfill.
+  const backfill = args.includes("--backfill");
+  const retryFrom: Date | null = (await pool.query(
+    "SELECT min(received_at) AS d FROM finance.ingest_log WHERE source = 'gmail_amazon' AND status = 'retry'")).rows[0]?.d ?? null;
   const cursor = backfill ? null : await getCursor(SOURCE);
   // Gmail 'after:' is day-granular; re-read 2 days, ingest_log de-dupes.
-  const since = cursor ? new Date(new Date(cursor).getTime() - 2 * 864e5) : new Date(process.env.BACKFILL_FROM ?? "2026-01-01");
+  let since = cursor ? new Date(new Date(cursor).getTime() - 2 * 864e5) : new Date(process.env.BACKFILL_FROM ?? "2026-01-01");
+  if (retryFrom && !backfill) {
+    const floor = new Date(Date.now() - RETRY_MAX_DAYS * 864e5);
+    const from = new Date(Math.max(new Date(retryFrom).getTime() - 864e5, floor.getTime()));
+    if (from < since) since = from;
+  }
   const q = `${SENDERS} after:${since.toISOString().slice(0, 10).replace(/-/g, "/")}`;
   console.log(`amazon_gmail q="${q}"${dry ? " (dry)" : ""}`);
 
