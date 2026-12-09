@@ -7,6 +7,7 @@
 import { db } from "../db.js";
 import { stallionSend, stallionGet, stallionConfigured } from "../lib/stallion.js";
 import { getOrders, miraklGet, miraklSend } from "../lib/mirakl.js";
+import { decideBuy, type BuyDecision } from "../lib/shipGate.js";
 import { buildStallionShipment, pickCheapest, bbCarrier, type Rate, type ShipTo, type ShipLine, type ReturnAddress } from "../lib/shipping.js";
 
 /** Never let one slow Best Buy / Stallion reply hold the queue: give up after ms and retry next minute. */
@@ -86,10 +87,14 @@ async function bbCarriers() {
 }
 
 /** Best Buy side: OR23 tracking, then OR24 ship. Each step is recorded so a retry resumes where it stopped. */
-async function markShipped(r: any) {
+async function markShipped(r: any, bbState?: string) {
   // External (Shopify) orders: nothing to tell Best Buy; fulfilment in Shopify is done separately.
   if (r.source && r.source !== "bestbuy") return void (await upd(r.id, { status: "shipped", error: null }));
-  if (r.reship) {
+  // Approved override buy on an order Best Buy no longer awaits (SHIPPED/RECEIVED/CLOSED): tracking only, like a reship.
+  // bbState is known right after the buy; on a resume, read it from the Best Buy order table.
+  const trackingOnly = r.reship || (r.override && (bbState
+    ?? (await db().query(`SELECT status FROM public.orders WHERE order_id = $1`, [r.order_id])).rows[0]?.status ?? "SHIPPING") !== "SHIPPING");
+  if (trackingOnly) {
     try {
       const body = bbCarrier({ service: r.service, service_name: r.service_name, carrier: r.carrier, total: Number(r.total) }, r.tracking_number, await bbCarriers());
       await miraklSend("PUT", `/orders/${encodeURIComponent(r.order_id)}/tracking`, body);
@@ -143,6 +148,31 @@ async function voidLabel(r: any, dry: boolean) {
   const res = await stallionSend("POST", `/shipments/${r.stallion_shipment_id}/void`, {}, `ship-void-${r.stallion_shipment_id}`);
   await upd(r.id, { status: "voided", error: JSON.stringify(res?.data ?? res ?? {}).slice(0, 300) });
   console.log(`ship_queue voided shipment ${r.stallion_shipment_id} (${r.order_id})`);
+}
+
+/** Reads label / hold / stock-gate facts for one request and runs the pure buy guards. */
+export async function buyDecisionFor(r: any, state: string, external: boolean): Promise<BuyDecision> {
+  if (external) {
+    const dup = await db().query(`SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
+    return decideBuy({ state, external: true, hasLabel: !!dup.rowCount });
+  }
+  const existing = r.reship ? { rowCount: 0 } : await db().query(
+    `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
+       AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
+     UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
+  const hold = (await db().query(`SELECT kind, reason FROM finance.order_holds WHERE order_id = $1 AND released_at IS NULL`, [r.order_id])).rows[0] ?? null;
+  // Davinder 2026-11-29: no label until we have the goods: every line own stock (sku_landed_cost), or a confirmed
+  // Amazon order ships to the LDAS warehouse. Amazon-direct orders never get a Stallion label.
+  const gate = (await db().query(`
+    SELECT
+      bool_and(EXISTS (SELECT 1 FROM finance.sku_landed_cost c WHERE c.sku = l.sku)) AS all_own_stock,
+      (SELECT count(*) FROM finance.order_links k WHERE k.bb_order_id = $1 AND k.status = 'confirmed') AS links,
+      (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
+        WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS TRUE) AS to_warehouse,
+      (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
+        WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS FALSE) AS direct
+    FROM finance.v_order_lines l WHERE l.order_id = $1`, [r.order_id])).rows[0] ?? {};
+  return decideBuy({ state, reship: !!r.reship, override: !!r.override, hasLabel: !!existing.rowCount, hold, gate });
 }
 
 async function processOne(r: any, dry: boolean) {
@@ -200,57 +230,28 @@ async function processOne(r: any, dry: boolean) {
   const shipment = buildStallionShipment(r.order_id, to, lines, ret, best.type);
 
   if (r.action === "quote") {
-    await upd(r.id, { status: "quoted", rates: quoted, service: best.service, service_name: best.service_name ?? null, carrier: best.carrier ?? null, total: best.total, error: typeErrors.join(" | ") || null });
+    // Tell whoever asked for the quote whether a plain buy would go through (Davinder 2026-12-09: quote, show the
+    // cost, buy on his yes; a blocked order needs override=true on the buy).
+    let check = "";
+    try {
+      const d = await buyDecisionFor({ ...r, override: false }, state, !!external);
+      check = d.verdict === "go" ? "buy check: OK" : `buy check: ${d.verdict === "block" ? "BLOCKED" : d.verdict === "skip" ? "SKIP" : "WAIT"} - ${d.reason}`;
+    } catch (e: any) { check = `buy check failed: ${String(e?.message ?? e).slice(0, 150)}`; }
+    await upd(r.id, { status: "quoted", rates: quoted, service: best.service, service_name: best.service_name ?? null, carrier: best.carrier ?? null, total: best.total, error: [check, ...typeErrors].join(" | ") });
     console.log(`ship_queue quote ${r.order_id}: ${best.service_name ?? best.service} $${best.total} (${quoted.length} rates, ${best.type})`);
     return;
   }
 
-  // ---- buy guards ----
-  // Not ready yet (just accepted / payment being debited): keep it pending and try again next minute, for up to 2 days.
-  if (["WAITING_ACCEPTANCE", "WAITING_DEBIT", "WAITING_DEBIT_PAYMENT", "STAGING"].includes(state)) {
+  // ---- buy guards (src/lib/shipGate.ts) ----
+  const decision = await buyDecisionFor(r, state, !!external);
+  if (decision.verdict === "wait") {
+    // Not ready yet (just accepted / payment being debited): keep it pending and try again next minute, for up to 2 days.
     if (Date.now() - new Date(r.created_at).getTime() > 48 * 3600_000)
       return void (await upd(r.id, { status: "skipped", error: `still ${state} after 2 days` }));
-    return void (await upd(r.id, { error: `waiting: Best Buy order is ${state}` }));
+    return void (await upd(r.id, { error: decision.reason }));
   }
-  if (state !== "SHIPPING" && !(r.reship && ["SHIPPED", "RECEIVED", "SHIPPING"].includes(state)))
-    return void (await upd(r.id, { status: "skipped", error: `Best Buy order is ${state}, not awaiting shipment` }));
-  // Reship (Davinder 2026-12-02): a replacement label for an order whose first label was wrong. Davinder asks for it
-  // explicitly, so the existing-label guard and the stock gate don't apply.
-  if (!external && !r.reship) {
-  const existing = await db().query(
-    `SELECT 1 FROM finance.shipping_labels WHERE bb_order_id = $1 AND NOT is_return
-       AND tracking_number IS NOT NULL AND coalesce(raw->>'status', '') <> 'incomplete'   -- unpaid drafts don't count
-     UNION ALL SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
-  if (existing.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
-
-  // Davinder 2026-11-29: no label / no "shipped" until we actually have the goods:
-  //  - every line is own stock (sku_landed_cost), or
-  //  - an Amazon order is placed, linked (confirmed) and ships to the LDAS warehouse.
-  //  Amazon-direct orders (Amazon ships to the customer) never get a Stallion label.
-  const hold = (await db().query(`SELECT kind, reason FROM finance.order_holds WHERE order_id = $1 AND released_at IS NULL`, [r.order_id])).rows[0];
-  if (hold?.kind === "hold") return void (await upd(r.id, { status: "blocked", error: `on hold: ${hold.reason ?? "held by Davinder"}` }));
-  if (!r.override) {
-    const gate = (await db().query(`
-      SELECT
-        bool_and(EXISTS (SELECT 1 FROM finance.sku_landed_cost c WHERE c.sku = l.sku)) AS all_own_stock,
-        (SELECT count(*) FROM finance.order_links k WHERE k.bb_order_id = $1 AND k.status = 'confirmed') AS links,
-        (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
-          WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS TRUE) AS to_warehouse,
-        (SELECT count(*) FROM finance.order_links k JOIN finance.amazon_orders a USING (amazon_order_id)
-          WHERE k.bb_order_id = $1 AND k.status = 'confirmed' AND a.ships_to_warehouse IS FALSE) AS direct
-      FROM finance.v_order_lines l WHERE l.order_id = $1`, [r.order_id])).rows[0] ?? {};
-    const reason =
-      Number(gate.direct) > 0 && Number(gate.to_warehouse) === 0 ? "Amazon ships this order directly to the customer: no Stallion label"
-      : (gate.all_own_stock && hold?.kind !== "amazon") || Number(gate.to_warehouse) > 0 ? null
-      : Number(gate.links) > 0 ? "Amazon order is linked but not shipping to the warehouse"
-      : "not own stock and no Amazon order placed/linked yet";
-    if (reason) return void (await upd(r.id, { status: "blocked", error: reason }));
-  }
-  } else {
-    // External (Shopify) orders: Davinder asked for the label explicitly; only guard against a second label.
-    const dup = await db().query(`SELECT 1 FROM finance.ship_requests WHERE order_id = $1 AND id <> $2 AND status IN ('label_bought','label_no_tracking','shipped')`, [r.order_id, r.id]);
-    if (dup.rowCount) return void (await upd(r.id, { status: "skipped", error: "order already has a Stallion label" }));
-  }
+  if (decision.verdict !== "go") return void (await upd(r.id, { status: decision.verdict === "skip" ? "skipped" : "blocked", error: decision.reason }));
+  if (decision.note) console.log(`ship_queue ${r.order_id}: ${decision.note}`);
   if (dry) { console.log("ship_queue dry: would create shipment", JSON.stringify(shipment)); return; }
 
   // ---- create shipment (unpaid), re-quote on it, buy the cheapest ----
@@ -283,7 +284,7 @@ async function processOne(r: any, dry: boolean) {
   await upd(r.id, { status: "label_bought", tracking_number: tracking, label_url: label.label_url ?? null, total: Number(label.rate?.total ?? pick.total), error: null });
   console.log(`ship_queue bought ${r.order_id}: ${pick.service_name ?? pick.service} $${label.rate?.total ?? pick.total} ${tracking}`);
 
-  await markShipped({ ...r, status: "label_bought", tracking_number: tracking, service: pick.service, service_name: pick.service_name, carrier: pick.carrier, total: pick.total });
+  await markShipped({ ...r, status: "label_bought", tracking_number: tracking, service: pick.service, service_name: pick.service_name, carrier: pick.carrier, total: pick.total }, state);
 }
 
 /** Auto-accept (Davinder 2026-11-29): every order WAITING_ACCEPTANCE on Best Buy gets an 'accept' request.

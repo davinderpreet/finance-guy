@@ -156,6 +156,10 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - Reship costs (Davinder 2026-12-03): a reship sends a 2nd parcel, so the order carries every cost twice: label (stallion_sync), product
   (stock_cost: own_stock_cost at landed cost, source_ref `reship:<tracking>`) and packaging (packaging_cost: same recipe, `reship:<tracking>`).
   Counted only with an earlier outbound label, from 2026-07-01; voided reship labels are zeroed. Shared SQL: src/lib/reship.ts.
+- Label on request (Davinder 2026-12-09): guards live in src/lib/shipGate.ts (decideBuy, tested). A buy with `override=true` (Davinder said yes
+  to the quoted price for that order) passes the stock/landed-cost gate, Amazon-direct and an 'amazon' hold, and also labels SHIPPED/RECEIVED/CLOSED
+  orders (tracking only to Best Buy, like a reship). It never passes a 'hold' hold, an existing label, CANCELED/REFUSED, waiting states or max_total.
+  A quote's `error` starts with `buy check: OK|BLOCKED|SKIP|WAIT - <why>` so the price and the blocker are shown together.
 - Void (Davinder 2026-12-03): action `void` + stallion_shipment_id -> POST /shipments/{id}/void (Stallion allows voids up to ~21 days; refund after ~14 days). Only for labels Davinder names.
 - Holds: finance.order_holds kind 'hold' (never ship) or 'amazon' (needs Amazon link even if own-stock SKU). Release = released_at.
 - Auto-accept: every minute, all Best Buy orders WAITING_ACCEPTANCE get an 'accept' request (OR21). Toggle app_settings 'auto_accept'.
