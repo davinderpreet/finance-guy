@@ -184,7 +184,10 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
   while intelcom.ca showed it moving). Intelcom labels (SE..., or carrier contains intelcom) also read the public JSON
   `GET https://intelcom.ca/cfworker/v3/tracking/{id}/` (src/lib/intelcom.ts, no auth). Those events are merged into the Stallion list
   (source 'intelcom' = always a carrier scan; duplicates kept once). Failure = Stallion view only. Off: env INTELCOM_TRACKING=false.
-  SCAN_RULES 3.
+  SCAN_RULES 4: Intelcom "Data received" (code 0, seconds after the label) is info only.
+  Rate limit (live 2026-12-09): intelcom.ca sits behind Cloudflare (429 after ~5 quick calls). label_watch reads at most
+  INTELCOM_MAX_PER_RUN (20) labels per run, INTELCOM_GAP_MS (12 s) apart: processing first, then in_transit, then 'ready' 12h+;
+  never delivered or <12h-old labels; least recently read first (raw.intelcom_at). Stops for the run after 3 refusals.
 
 ### 11. ops_lead (Telegram bot) — Davinder 2026-12-03 — SWITCHED OFF same day (API cost). Ops Lead is chat-only (a Claude project).
 - Off: app_settings ops_lead_brief_time=false, telegram user not allowed; remove TELEGRAM_BOT_TOKEN on Railway to stop polling.
