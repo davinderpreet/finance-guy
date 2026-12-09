@@ -16,6 +16,7 @@ const jobs: Record<string, () => Promise<{ run: (args: string[]) => Promise<void
   ops_lead: () => import("./jobs/ops_lead.js"),
   stallion_gmail: () => import("./jobs/stallion_gmail.js"),
   bb_evaluations: () => import("./jobs/bb_evaluations.js"),
+  task_pings: () => import("./jobs/task_pings.js"),
 };
 
 const [job, ...args] = process.argv.slice(2);

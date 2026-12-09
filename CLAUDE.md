@@ -205,3 +205,12 @@ Deliver as Gmail draft to Davinder (never auto-send) + store in `finance.daily_b
 - `ops.update_review(order, agent, status, note, next_followup_at)`, worklist `ops.v_reviews_desk`, early warning `ops.v_review_risk`.
 - Best Buy policy (§6.2/§13): no unsolicited customer contact or feedback requests, no incentives, removal only via Best Buy criteria
   or the customer's free consent after a fix in a customer-started thread. Agents only draft; Davinder sends.
+
+### 15. Task pings — Davinder 2026-12-06 (migration 036, src/jobs/task_pings.ts)
+- `ops.add_task` only inserts a row, so tasks sat until someone opened the agent. `task_pings` (every minute) sends a Telegram
+  message when a task is created or reassigned, and once when its due time passes while still open/doing/waiting.
+- Recipients per assignee: `ops.task_ping_routes.user_ids` (telegram user ids; the person must have messaged the bot once),
+  else every `ops.telegram_users` row with role 'owner'. `muted=true` = no pings for that agent ('system' is muted).
+- Uses the existing TELEGRAM_BOT_TOKEN. Receiving pings does not need `allowed` (that only gates Claude answers).
+- `ops.task_pings` records each ping (claimed before send, released on Telegram failure → retried next minute, never doubled).
+- Off: app_settings `task_pings` = false. Only tasks after `task_pings_since` (rollout) are pinged. `npm run job -- task_pings --dry` prints.

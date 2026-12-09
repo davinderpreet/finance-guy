@@ -40,16 +40,18 @@ const JOBS: Job[] = [
 ];
 
 const running = new Set<string>();
+// Every-minute jobs: only log to worker_log when slow or failed, never start/ok each minute.
+const QUIET = new Set(["ship_queue", "task_pings"]);
 
 async function tick(job: Job) {
   if (running.has(job.name)) return; // never overlap the same job
   running.add(job.name);
   const t0 = Date.now();
-  if (job.name !== "ship_queue") void wlog(`start ${job.name}`);
+  if (!QUIET.has(job.name)) void wlog(`start ${job.name}`);
   try {
     await (await job.load()).run([]);
     console.log(`[${new Date().toISOString()}] ${job.name} ok ${((Date.now() - t0) / 1000).toFixed(1)}s`);
-    if (job.name !== "ship_queue" || Date.now() - t0 > 30_000) void wlog(`ok ${job.name}`, `${((Date.now() - t0) / 1000).toFixed(1)}s`);
+    if (!QUIET.has(job.name) || Date.now() - t0 > 30_000) void wlog(`ok ${job.name}`, `${((Date.now() - t0) / 1000).toFixed(1)}s`);
   } catch (e: any) {
     console.error(`[${new Date().toISOString()}] ${job.name} FAILED:`, e?.message ?? e);
     void wlog(`FAILED ${job.name}`, String(e?.message ?? e));
@@ -99,6 +101,9 @@ setInterval(() => {
   if (!running.has(ship.name)) shipStarted = Date.now();
   void tick(ship);
 }, 60_000);
+// Task pings: every minute, Telegram the owner of a new / reassigned / overdue ops task (migration 036).
+const pings: Job = { name: "task_pings", everyMin: 1, load: () => import("./jobs/task_pings.js") };
+setInterval(() => void tick(pings), 60_000);
 }
 
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, async () => { await closeDb(); process.exit(0); });
